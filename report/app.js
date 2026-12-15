@@ -307,15 +307,16 @@
 
   // ---------- report ----------
   var cur = null, runId = 0;
-  function choose(lat, lon, label, fly) {
+  function choose(lat, lon, label, fly, opts) {
     $('results').hidden = true;
     var xy = toNZTM(lon, lat);
-    cur = { lat: lat, lon: lon, x: xy[0], y: xy[1], label: label };
+    cur = { lat: lat, lon: lon, x: xy[0], y: xy[1], label: label, opts: opts || {} };
     if (marker) marker.setLatLng([lat, lon]); else marker = L.marker([lat, lon], { draggable: true, keyboard: false }).addTo(map).on('dragend', function () { var p = marker.getLatLng(); choose(p.lat, p.lng, null, false); });
     rings.clearLayers();
     [250, 500].forEach(function (r) { rings.addLayer(L.circle([lat, lon], { radius: r, color: '#b23f2a', weight: 1, dashArray: '4 4', fill: false, interactive: false })); });
     if (fly) map.setView([lat, lon], Math.max(map.getZoom(), 15));
-    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5));
+    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5) + (cur.opts.catchment ? ',c' : ''));
+    if (window.NZCatch) NZCatch.clear();
     buildReport(++runId);
   }
 
@@ -348,8 +349,9 @@
 
     if (!at && !mod) { $('loadline').textContent = 'No land-cover data at this point. It may be at sea or on an offshore island.'; return; }
     var flags = buildFlags(at, near, feats, mod);
-    rep.innerHTML = placeHTML(P) + flagsHTML(flags) + photosShell() + timelineHTML(at, mod) + nearHTML(near, feats) + stepsHTML() + aboutHTML();
+    rep.innerHTML = placeHTML(P) + flagsHTML(flags) + '<section id="catch"></section>' + photosShell() + timelineHTML(at, mod) + nearHTML(near, feats) + stepsHTML() + aboutHTML();
     wireActions();
+    if (window.NZCatch) NZCatch.render(P, id);
     fillPhotos(id, P);
   }
 
@@ -427,7 +429,7 @@
 
   function photosShell() {
     return '<section id="photos"><h2>Aerial photos through time</h2><p class="loadline" id="photoStatus">Finding historical aerial photos…</p><div class="chips" id="chips"></div>' +
-      '<div id="more"></div><h3>Unrectified photos in the Crown Aerial Film Library</h3><div class="surveys" id="surveys"><span class="loadline">Looking up survey footprints…</span></div>' +
+      '<h3>Unrectified photos in the Crown Aerial Film Library</h3><div class="surveys" id="surveys"><span class="loadline">Looking up survey footprints…</span></div>' +
       '<p class="note">Orthorectified photos are read directly from LINZ’s open imagery archive; each shows about 400 m around the point (red circle). Many more unrectified photos, back to 1936, can be viewed and downloaded on <a href="https://retrolens.co.nz/" target="_blank" rel="noopener">Retrolens</a> by searching for this location or survey number.</p></section>';
   }
   var SIZE = 400, LB_SIZE = 700;
@@ -436,40 +438,35 @@
     try { img = await loadImagery(); } catch (e) { $('photoStatus').textContent = 'The imagery index could not be loaded.'; return; }
     if (id !== runId) return;
     var cands = imageryAt(img, P.x, P.y, SIZE / 2);
-    // one chip per decade: finest photo set that actually covers the point; the others on request
-    var byDec = {};
-    cands.forEach(function (c) { var d = Math.floor(c.c.y0 / 10) * 10; (byDec[d] = byDec[d] || []).push(c); });
-    var decs = Object.keys(byDec).sort().map(function (d) { return byDec[d].sort(function (a, b) { return a.c.g - b.c.g || b.c.h - a.c.h; }); });
-    var status = $('photoStatus'), chips = $('chips'), rest = [], shown = 0;
-    status.textContent = cands.length ? 'Loading photos from ' + cands.length + ' photo set' + (cands.length > 1 ? 's' : '') + ' that cover this area…' : 'No orthorectified aerial photos from LINZ’s archive cover this point yet. See the survey list below and Retrolens.';
-    async function tryChip(list) {
+    // every photo set that covers the point, in date order (chips are created up front so the order never changes)
+    cands.sort(function (p, q) { return p.c.y0 - q.c.y0 || p.c.y1 - q.c.y1 || p.c.g - q.c.g; });
+    var status = $('photoStatus'), chips = $('chips'), shown = 0, missed = 0;
+    status.textContent = cands.length ? 'Loading ' + cands.length + ' photo set' + (cands.length > 1 ? 's' : '') + ' that cover this area…' : 'No orthorectified aerial photos from LINZ’s archive cover this point yet. See the survey list below and Retrolens.';
+    var jobs = cands.map(function (c) {
+      var yr = c.c.y0 === c.c.y1 ? String(c.c.y0) : c.c.y0 + '–' + c.c.y1, sn = (c.c.t.match(/SN\s?\w+/) || [''])[0];
       var b = document.createElement('button'); b.type = 'button'; b.className = 'chip';
-      b.innerHTML = '<canvas width="360" height="360"></canvas><div class="cap"><b>…</b><span>&nbsp;</span></div>';
+      b.innerHTML = '<canvas width="360" height="360"></canvas><div class="cap"><b>' + yr + '</b><span>' + esc(sn ? sn + ' · ' : '') + c.c.g + ' m</span></div>';
       chips.appendChild(b);
-      for (var i = 0; i < list.length && id === runId; i++) {
-        var c = list[i], yr = c.c.y0 === c.c.y1 ? String(c.c.y0) : c.c.y0 + '–' + c.c.y1, sn = (c.c.t.match(/SN\s?\w+/) || [''])[0];
-        b.querySelector('.cap').innerHTML = '<b>' + yr + '</b><span>' + esc(sn ? sn + ' · ' : '') + c.c.g + ' m</span>';
-        var ok = await drawPhoto(c, img.base, b.querySelector('canvas'), P.x, P.y, SIZE).catch(function () { return false; });
+      return { c: c, b: b, yr: yr };
+    });
+    var q = jobs.slice();
+    async function worker() {
+      while (q.length && id === runId) {
+        var j = q.shift(), ok = await drawPhoto(j.c, img.base, j.b.querySelector('canvas'), P.x, P.y, SIZE).catch(function () { return false; });
+        if (id !== runId) return;
         if (ok) {
-          b.setAttribute('aria-label', 'Aerial photo ' + yr + ', ' + c.c.t + '. Open larger.');
-          b.addEventListener('click', function () { openLightbox(c, img.base, P, yr); });
-          shown++; return list.slice(i + 1);
-        }
+          shown++;
+          j.b.setAttribute('aria-label', 'Aerial photo ' + j.yr + ', ' + j.c.c.t + '. Open larger.');
+          j.b.addEventListener('click', (function (j) { return function () { openLightbox(j.c, img.base, P, j.yr); }; })(j));
+        } else { missed++; j.b.remove(); }
+        status.textContent = 'Loaded ' + (shown + missed) + ' of ' + jobs.length + ' photo sets…';
       }
-      b.remove(); return [];
     }
-    var q = decs.slice();
-    async function worker() { while (q.length && id === runId) { var left = await tryChip(q.shift()); rest = rest.concat(left); } }
-    await Promise.all([worker(), worker(), worker()]);
+    await Promise.all([worker(), worker(), worker(), worker()]);
     if (id !== runId) return;
-    var yrs = [].slice.call(chips.querySelectorAll('.cap b')).map(function (e) { return e.textContent; });
-    status.textContent = shown ? 'Photos from ' + shown + ' decade' + (shown > 1 ? 's' : '') + ' show this point. Select a photo to enlarge it.' : cands.length ? 'The photo sets for this area do not reach this exact point. See the survey list below and Retrolens.' : status.textContent;
-    // keep chips in date order (workers finish out of order)
-    [].slice.call(chips.children).sort(function (a, b) { return parseInt(a.textContent, 10) - parseInt(b.textContent, 10); }).forEach(function (e) { chips.appendChild(e); });
-    if (rest.length) {
-      $('more').innerHTML = '<p><button class="btn ghost noprint" type="button" id="moreBtn">Show up to ' + rest.length + ' more photo set' + (rest.length > 1 ? 's' : '') + '</button></p>';
-      $('moreBtn').onclick = function () { this.parentNode.remove(); rest.sort(function (a, b) { return a.c.y0 - b.c.y0; }); q = rest.map(function (c) { return [c]; }); rest = []; worker(); worker(); worker(); };
-    }
+    var years = [].slice.call(chips.querySelectorAll('.cap b')).map(function (e) { return parseInt(e.textContent, 10); });
+    status.textContent = shown ? shown + ' photo set' + (shown > 1 ? 's' : '') + ' from ' + years[0] + ' to ' + years[years.length - 1] + ' show this point, oldest first. Select a photo to enlarge it.'
+      : cands.length ? 'The photo sets for this area do not reach this exact point. See the survey list below and Retrolens.' : status.textContent;
     fillSurveys(id, P);
   }
   async function fillSurveys(id, P) {
@@ -554,7 +551,10 @@
   }
 
   // ---------- start ----------
-  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/);
-  if (m) choose(+m[1], +m[2], null, true);
-  window.NZReport = { choose: choose, tileId: tileId };
+  window.NZReport = { choose: choose, tileId: tileId, map: map, toNZTM: toNZTM, toLL: toLL, esc: esc, season: season, fmtDist: fmtDist,
+    lcdbTile: lcdbTile, loadHist: loadHist, inflate: inflate, once: once, getJSON: getJSON, LCDB: LCDB, LY: LY, hexRGB: hexRGB,
+    current: function () { return cur; }, runId: function () { return runId; } };
+  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(,c)?/);
+  // wait until catchment.js (loaded after this file) is ready
+  if (m) document.addEventListener('DOMContentLoaded', function () { choose(+m[1], +m[2], null, true, { catchment: !!m[3] }); });
 })();

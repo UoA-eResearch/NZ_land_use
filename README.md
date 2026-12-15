@@ -28,6 +28,20 @@ Enter an address or coordinates, or click the map, to get a printable report on 
 - **Next steps:** Retrolens, the council LIM, regional council HAIL registers and MfE guidance.
 - **Map:** an optional LCDB overlay for any survey year, plus Topo50 landfills, quarries and mines. There is a "Print or save PDF" button, and a shareable link that holds only the coordinates.
 
+### Catchments, restoration and water quality
+
+The report can also trace the river catchment above any point; clicking a water-quality site on the map does this automatically. For that catchment it shows:
+
+- **Outline and area:** from national 100 m flow directions. If a much larger river runs within 600 m of the point, the report offers to use it instead.
+- **Land-cover change:** LCDB cover in 1996, 2012, 2018 and 2023, and how much land since 2012 became plantation forest, native forest or regenerating bush, was harvested or was cleared. It also shows woody cover along streams.
+- **Water quality:** state (2016–2020) and trends (2011–2020, 2001–2020) at monitoring sites inside the catchment, or at the nearest site downstream, with rolling 10-year trends.
+- **Satellite vegetation index:** an optional Sentinel-2 summer NDVI series from 2018/19 to 2025/26, sampled across the catchment directly from the Earth Search archive. Clouds and shadows are masked with the scene classification layer, and a map shows where vegetation got greener or less green.
+- **Downloads for analysis:** the catchment outline (GeoJSON), land cover and transitions (CSV), water-quality trends (CSV), NDVI (CSV) and a ready Sentinel-2 STAC query for image classification work.
+
+**Restoration and water quality, nationally:** https://uoa-eresearch.github.io/NZ_land_use/report/restoration.html
+
+This page compares, for all 1,164 monitoring sites with trends, the change in their catchments' woody, plantation, native or streamside cover with their 2011–2020 water-quality trends. It offers a scatter plot, Spearman correlation, groups of catchments that gained or lost cover, a map, the largest gains and a CSV of everything. These are associations, not effects of restoration; the page lists the main confounders and caveats.
+
 Privacy: everything runs in the browser on static files. The only outside requests are OpenStreetMap map tiles and, for address search, OpenStreetMap Nominatim. Nothing is stored.
 
 Data built for the report (`report/data/`, about 50 MB):
@@ -39,6 +53,9 @@ Data built for the report (`report/data/`, about 50 MB):
 | `data/fetch_footprints.sh`, `data/report_footprints.py` | Crown Aerial Film Library footprints (431,633 with geometry, 4,097 surveys) indexed by 1 km square |
 | `data/report_features.py` | LINZ Topo50 landfill, quarry and mine polygons and points |
 | `data/report_model.js` | Decade snapshots (1840–1995) and clearance year from the default model run |
+| `data/fetch_rivers.sh`, `data/flow.py` | LINZ Topo50 rivers burnt into the 100 m DEM, then a priority-flood (Barnes et al. 2014) giving D8 flow direction and accumulation tiles (564 tiles, 20 MB) |
+| `data/fetch_wq.sh`, `data/report_wq.py` | MfE / Stats NZ river water-quality state 2016–2020 and trends 1991–2020 for 1,642 monitored sites (needs an MfE Data Service key) |
+| `data/report_wq_catch.py` | Catchment and land-cover change (1996–2023) for every site with trends |
 
 ```bash
 LRIS_KEY=... sh data/fetch_lcdb.sh cache/lcdb
@@ -159,5 +176,8 @@ API keys come from free accounts on the [LINZ Data Service](https://data.linz.go
 - Aerial imagery: [LINZ nz-imagery](https://registry.opendata.aws/nz-imagery/) (orthorectified historical and recent surveys) and [NZ Aerial Photo Footprints 1936–2008](https://data.linz.govt.nz/layer/51002-nz-aerial-photo-footprints-mainland-nz-1936-2008-polygons/), Toitū Te Whenua LINZ, CC BY 4.0.
 - Landfills, quarries and mines: LINZ Topo50 layers 50294, 50314, 50301 and 50300, CC BY 4.0.
 - Hazardous Activities and Industries List (HAIL), Ministry for the Environment, October 2011.
+- River water quality: Ministry for the Environment and Stats NZ, river water quality state (2016–2020) and trends (1991–2020) for monitored sites, data from regional councils and NIWA (Whitehead et al. 2021), CC BY 4.0.
+- Rivers: LINZ NZ River Centrelines and River Polygons (Topo 1:50k), CC BY 4.0.
+- Sentinel-2 L2A: Copernicus Sentinel data, via the Earth Search STAC catalogue (Element 84) on AWS Open Data.
 - Address search: [OpenStreetMap Nominatim](https://nominatim.org/); map tiles © OpenStreetMap contributors.
 - Historical context: [Te Ara 1840 vegetation map](https://teara.govt.nz/en/map/17881/new-zealand-vegetation-cover-around-1840), Mike Pole, [Estimating a vanished landscape: mapping New Zealand's 1840 forest cover](https://web.archive.org/web/20260713064811/https://www.mikepole.com/2026/06/18/estimating-a-vanished-landscape-mapping-new-zealands-1840-forest-cover/) (archived copy; the original post is no longer online), [MfE LUCAS](https://environment.govt.nz/facts-and-science/science-and-data/new-zealand-land-use-map), [MapsPast](https://mapspast.org.nz/).

@@ -122,6 +122,35 @@ ul.steps li { margin-bottom: 6px; }
 .lightbox figcaption { padding: 8px 12px; font-size: 13px; display: flex; justify-content: space-between; gap: 10px; align-items: center; }
 .lightbox button { font: inherit; }
 
+
+.catch .kpis, #catch .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; margin: 8px 0 10px; }
+#catch .kpis div { background: var(--panel); border: 1px solid var(--rule); border-radius: 4px; padding: 8px 10px; }
+#catch .kpis b { display: block; font-family: var(--f-display); font-weight: 400; font-size: 1.25rem; }
+#catch .kpis span { font-size: 12px; color: var(--muted); }
+#catch .barrow { display: flex; align-items: center; gap: 8px; margin: 3px 0; }
+#catch .barrow .yl { font-family: var(--f-mono); font-size: 12px; color: var(--muted); width: 3em; }
+#catch .stack { flex: 1; display: flex; height: 16px; border-radius: 2px; overflow: hidden; background: var(--rule); }
+#catch .stack span { display: block; height: 100%; }
+#catch table.lc td.up { color: #1a7f4b; } #catch table.lc td.down { color: #b8321f; }
+#catch ul.chg { margin: 0 0 8px; padding-left: 20px; } #catch ul.chg li { margin-bottom: 4px; }
+#catch details.trs { margin: 6px 0 10px; font-size: 13px; } #catch details.trs summary { font-weight: 500; font-size: 13px; color: var(--muted); }
+.tdot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.15); }
+#catch table.wq td.n { white-space: nowrap; }
+#catch svg { width: 100%; height: auto; display: block; overflow: visible; }
+#catch svg text { font-family: var(--f-mono); font-size: 10px; fill: var(--muted); }
+#catch svg .grid { stroke: var(--rule); stroke-width: 1; }
+#catch svg .ep { stroke: var(--obs); stroke-width: 1; stroke-dasharray: 3 3; }
+#catch svg path.nd1 { fill: none; stroke: #2f7d4f; stroke-width: 2; } #catch svg circle.nd1 { fill: #2f7d4f; }
+#catch svg path.nd2 { fill: none; stroke: #b5a832; stroke-width: 2; } #catch svg circle.nd2 { fill: #b5a832; }
+#catch p.dl { display: flex; flex-wrap: wrap; gap: 8px; }
+@media (max-width: 560px) {
+  #catch table.near { font-size: 12px; }
+  #catch table.lc th:nth-child(2), #catch table.lc td:nth-child(2), #catch table.wq th:nth-child(3), #catch table.wq td:nth-child(3) { display: none; }
+  #catch svg text { font-size: 14px; }
+}
+#catch .altbox { background: color-mix(in srgb, var(--obs) 12%, transparent); border-left: 3px solid var(--obs); padding: 8px 10px; border-radius: 0 4px 4px 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#catch .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.15); }
+#catch select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 3px; padding: 3px 6px; max-width: 100%; }
 @media print {
   body { background: #fff; color: #000; padding: 0; font-size: 11pt; }
   form.search, .maptools, .place .acts, .noprint, .leaflet-control-container, #results { display: none !important; }
@@ -140,9 +169,9 @@ ul.steps li { margin-bottom: 6px; }
   <header>
     <div>
       <h1>Land-use history of a place</h1>
-      <p class="sub">Look up what a location in Aotearoa New Zealand has been used for: historical aerial photos since the 1930s, satellite land cover since 1996, mapped landfills, quarries and mines, and a modelled reconstruction back to 1840. A starting point for a site history, not a site investigation.</p>
+      <p class="sub">Look up what a location in Aotearoa New Zealand has been used for: historical aerial photos since the 1930s, satellite land cover since 1996, mapped landfills, quarries and mines, and a modelled reconstruction back to 1840. Trace the river catchment above any point to compare tree planting and restoration with water-quality trends. A starting point for a site history or catchment study, not a site investigation.</p>
     </div>
-    <div class="sheet"><a href="../">← Land-use model 1840–2025</a></div>
+    <div class="sheet"><a href="../">← Land-use model 1840–2025</a><br><a href="restoration.html">Restoration and water quality, nationally →</a></div>
   </header>
 
   <div>
@@ -179,5 +208,6 @@ ul.steps li { margin-bottom: 6px; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.12.1/proj4.js"></script>
 <script src="app.js"></script>
+<script src="catchment.js"></script>
 </body>
 </html>
