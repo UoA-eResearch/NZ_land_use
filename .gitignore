@@ -4,3 +4,4 @@ snaps.bin
 elev.bin
 meta.json
 shots/
+__pycache__/
