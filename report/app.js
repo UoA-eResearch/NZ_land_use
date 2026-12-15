@@ -275,7 +275,8 @@
   $('lcdbOn').addEventListener('change', function () { if (this.checked) { lcdbLayer.addTo(map); if (map.getZoom() < 12 && cur) map.setView([cur.lat, cur.lon], 15); } else map.removeLayer(lcdbLayer); });
   $('lcdbYear').addEventListener('change', function () { if (map.hasLayer(lcdbLayer)) lcdbLayer.redraw(); });
 
-  map.on('click', function (e) { choose(e.latlng.lat, e.latlng.lng, null, false); });
+  var mapLock = false;   // set while a custom area is being drawn (area.js)
+  map.on('click', function (e) { if (!mapLock) choose(e.latlng.lat, e.latlng.lng, null, false); });
 
   // ---------- search ----------
   function parseCoords(q) {
@@ -315,7 +316,7 @@
     rings.clearLayers();
     [250, 500].forEach(function (r) { rings.addLayer(L.circle([lat, lon], { radius: r, color: '#b23f2a', weight: 1, dashArray: '4 4', fill: false, interactive: false })); });
     if (fly) map.setView([lat, lon], Math.max(map.getZoom(), 15));
-    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5) + (cur.opts.catchment ? ',c' : '') + (cur.opts.catchment && cur.opts.lidar ? ',l' : ''));
+    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5) + (cur.opts.catchment ? ',c' : '') + (cur.opts.catchment && cur.opts.lidar ? ',l' : '') + (cur.opts.area ? ',a=' + cur.opts.area : ''));
     if (window.NZCatch) NZCatch.clear();
     buildReport(++runId);
   }
@@ -553,8 +554,8 @@
   // ---------- start ----------
   window.NZReport = { choose: choose, tileId: tileId, map: map, toNZTM: toNZTM, toLL: toLL, esc: esc, season: season, fmtDist: fmtDist,
     lcdbTile: lcdbTile, loadHist: loadHist, inflate: inflate, once: once, getJSON: getJSON, LCDB: LCDB, LY: LY, hexRGB: hexRGB,
-    current: function () { return cur; }, runId: function () { return runId; } };
-  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(,c)?(,l)?/);
+    current: function () { return cur; }, runId: function () { return runId; }, lockMap: function (v) { mapLock = !!v; } };
+  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(,c)?(,l)?(?:,a=([A-Za-z0-9._~-]+))?/);
   // wait until catchment.js (loaded after this file) is ready
-  if (m) document.addEventListener('DOMContentLoaded', function () { choose(+m[1], +m[2], null, true, { catchment: !!m[3], lidar: !!(m[3] && m[4]) }); });
+  if (m) document.addEventListener('DOMContentLoaded', function () { choose(+m[1], +m[2], null, true, { catchment: !!m[3], lidar: !!(m[3] && m[4]), area: m[5] || null }); });
 })();

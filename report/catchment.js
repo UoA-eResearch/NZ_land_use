@@ -244,6 +244,33 @@
     return { area: area, cls: cls, rip: ripA, tr: tr, tr18: tr18, total: total, ripNote: 'within about 50 m of LiDAR-traced streams draining at least 0.5 km²' };
   }
   function woody(a) { return WOODY.reduce(function (s, g) { return s + a[g]; }, 0); }
+  // the same summary for a custom area (area.js): LCDB pixels whose centres fall inside, every s-th pixel for large areas
+  function lcNew() { return { area: EPY.map(function () { return new Float64Array(G); }), cls: EPY.map(function () { return {}; }), rip: EPY.map(function () { return new Float64Array(G); }), tr: new Float64Array(G * G), tr18: new Float64Array(G * G), total: 0 }; }
+  function lcAdd(o, Hh, S, stream) {
+    var c0 = Hh ? Hh[0] : 0, c1 = Hh ? Hh[3] : 0, c2 = Hh ? Hh[4] : 0, c3 = Hh ? Hh[5] : 0, g0 = CODE2G[c0], g1 = CODE2G[c1], g2 = CODE2G[c2], g3 = CODE2G[c3];
+    o.cls[0][c0] = (o.cls[0][c0] || 0) + S; o.cls[1][c1] = (o.cls[1][c1] || 0) + S; o.cls[2][c2] = (o.cls[2][c2] || 0) + S; o.cls[3][c3] = (o.cls[3][c3] || 0) + S;
+    o.area[0][g0] += S; o.area[1][g1] += S; o.area[2][g2] += S; o.area[3][g3] += S;
+    if (stream) { o.rip[0][g0] += S; o.rip[1][g1] += S; o.rip[2][g2] += S; o.rip[3][g3] += S; }
+    o.tr[g1 * G + g3] += S; o.tr18[g1 * G + g2] += S; o.total += S;
+  }
+  async function landCoverArea(A, progress) {
+    var hist = await R.loadHist(), P = 25, s = Math.max(1, Math.ceil(Math.sqrt(A.area / 1500))), S = 0.000625 * s * s;
+    var SP = NZArea.spans(A.xy, P, s), need = {}, tiles = {}, done = 0, k, j;
+    for (k = 0; k < SP.length; k += 2) { var ty = Math.floor(SP[k] / 256), seg = SP[k + 1]; for (j = 0; j < seg.length; j += 2) for (var tx = Math.floor(seg[j] / 256); tx <= Math.floor(seg[j + 1] / 256); tx++) need[tx + '_' + ty] = 1; }
+    var keys = Object.keys(need), queue = keys.slice();
+    async function worker() { while (queue.length) { var key = queue.shift(), q = key.split('_'); tiles[key] = await R.lcdbTile(+q[0], +q[1]); done++; progress && progress(done / keys.length); } }
+    await Promise.all([worker(), worker(), worker(), worker(), worker(), worker()]);
+    var o = lcNew();
+    for (k = 0; k < SP.length; k += 2) {
+      var py = SP[k], Tr = Math.floor(py / 256), oy = (py - Tr * 256) * 256, segs = SP[k + 1], r100 = Math.floor(py / 4);
+      for (j = 0; j < segs.length; j += 2) for (var px = segs[j]; px <= segs[j + 1]; px += s) {
+        var Tc = Math.floor(px / 256), L = tiles[Tc + '_' + Tr], h = L ? L.pal[L.idx[oy + px - Tc * 256]] : 0, f = fcell(Math.floor(px / 4), r100);
+        lcAdd(o, h ? hist[h - 1] : null, S, f && f[1] >= STREAM_A);
+      }
+    }
+    o.ripNote = '100 m cells with at least 0.5 km² upstream'; o.step = s;
+    return o;
+  }
 
   // ---------- water quality ----------
   function sitesIn(W, cat) {
@@ -364,17 +391,18 @@
     if (!N) return '';
     var note = '<p class="note">National River Water Quality Network, NIWA / Earth Sciences New Zealand, via the ESNZ DataHub (CC BY). Values below detection limits count as half the limit. Annual medians and trends (seasonal Mann–Kendall with Sen slopes, at least 8 years and 60% of months sampled) were derived for this site; the monthly data are available from the DataHub.</p>';
     if (C.nrIn.length) {
-      h += '<p>' + (C.nrIn.length === 1 ? 'One' : C.nrIn.length) + ' of the 77 sites NIWA has sampled every month since 1989 ' + (C.nrIn.length === 1 ? 'lies' : 'lie') + ' in this catchment. The long record shows conditions before, during and after the land-cover change measured above.</p>';
+      h += '<p>' + (C.nrIn.length === 1 ? 'One' : C.nrIn.length) + ' of the 77 sites NIWA has sampled every month since 1989 ' + (C.nrIn.length === 1 ? 'lies' : 'lie') + ' in this ' + noun(C) + '. The long record shows conditions before, during and after the land-cover change measured above.</p>';
       if (C.nrIn.length > 1) h += '<p><label>Site <select id="nrSite">' + C.nrIn.map(function (s, k) { return '<option value="' + s.i + '"' + (k ? '' : ' selected') + '>' + esc(N.sites[s.i][1]) + (s.d < 400 ? ' (at the outlet)' : ' (' + R.fmtDist(s.d) + ' from the outlet)') + '</option>'; }).join('') + '</select></label></p>';
       return h + '<div id="nrOut">' + nrSite(N, C.nrIn[0].i) + '</div>' + note;
     }
     if (C.nrDown) {
       var A = N.area[C.nrDown.i], a = areaKm(C), share = A ? a / A * 100 : null;
-      h += '<p>No NIWA long-term site lies in this catchment. The nearest one downstream is ' + esc(N.sites[C.nrDown.i][1]) + ', about ' + R.fmtDist(C.nrDown.d) + ' down the river' +
+      if (C.A) h += '<p>No NIWA long-term site lies in this area. The nearest one downstream of where its largest stream leaves the area is ' + esc(N.sites[C.nrDown.i][1]) + ', about ' + R.fmtDist(C.nrDown.d) + ' down the river' + (A ? ', with a catchment of ' + fmtKm(A) : '') + '.</p>';
+      else h += '<p>No NIWA long-term site lies in this catchment. The nearest one downstream is ' + esc(N.sites[C.nrDown.i][1]) + ', about ' + R.fmtDist(C.nrDown.d) + ' down the river' +
         (share != null ? '; this catchment is ' + (share >= 10 ? Math.round(share) : share >= 1 ? share.toFixed(1) : '<1') + '% of the ' + fmtKm(A) + ' that drains to it, so its record ' + (share >= 50 ? 'mostly reflects this catchment' : 'mixes in a lot of other land') : '') + '.</p>';
       return h + '<div id="nrOut">' + nrSite(N, C.nrDown.i) + '</div>' + note;
     }
-    return h + '<p class="muted">None of the 77 NIWA long-term sites lies in or downstream of this catchment.</p>';
+    return h + '<p class="muted">None of the 77 NIWA long-term sites lies in or downstream of this ' + noun(C) + '.</p>';
   }
 
   // ---------- Sentinel-2 NDVI (Earth Search STAC + COGs read in the browser) ----------
@@ -442,7 +470,11 @@
   }
   function samplePts(C) {                      // up to ~2,500 NZTM points spread over the active catchment
     var out = [], i, step;
-    if (C.useL) {
+    if (C.A) {
+      var sp = Math.max(20, Math.sqrt(C.A.area * 1e6 / 2500)), SP = NZArea.spans(C.A.xy, sp);
+      for (i = 0; i < SP.length; i += 2) { var yy = N1 - (SP[i] + 0.5) * sp, sg = SP[i + 1]; for (var q = 0; q < sg.length; q += 2) for (var px = sg[q]; px <= sg[q + 1]; px++) out.push([E0 + (px + 0.5) * sp, yy]); }
+      if (!out.length) out.push(C.A.insideXY.slice());
+    } else if (C.useL) {
       var T = C.lidar, W = T.win.W, r = T.win.r, cells = Int32Array.from(T.cells).sort();
       step = Math.max(1, Math.floor(cells.length / 2500));
       for (i = 0; i < cells.length; i += step) { var x = cells[i] % W, y = (cells[i] - x) / W; out.push([T.win.x0 + (x + 0.5) * r, T.win.y1 - (y + 0.5) * r]); }
@@ -496,16 +528,88 @@
 
   // ---------- rendering ----------
   var layer = L.layerGroup(), ndviLayer = L.layerGroup(), current = null, wqLayer = L.layerGroup();
-  function clear() { layer.clearLayers(); ndviLayer.clearLayers(); current = null; R.map.removeLayer(layer); R.map.removeLayer(ndviLayer); }
+  function clear() { if (window.NZArea) NZArea.cancelDraw(); layer.clearLayers(); ndviLayer.clearLayers(); current = null; R.map.removeLayer(layer); R.map.removeLayer(ndviLayer); }
   function bar(parts, total) {
     return '<div class="stack">' + parts.map(function (p) { var w = p[1] / total * 100; return w < 0.15 ? '' : '<span style="width:' + w.toFixed(2) + '%;background:' + p[2] + '" title="' + esc(p[0]) + ': ' + w.toFixed(1) + '%"></span>'; }).join('') + '</div>';
   }
   function render(P, id) {
     var el = $('catch'); if (!el) return;
-    el.innerHTML = '<h2>Catchment and water quality</h2><p>Trace the river catchment that drains to this point, then compare its land-cover change since 2012 (tree planting, regenerating bush, harvest and clearance) with water-quality trends at monitoring sites and a satellite vegetation index.</p>' +
-      '<p><button class="btn" type="button" id="catchGo">Analyse the catchment upstream of this point</button></p><div id="catchOut"></div>';
+    el.innerHTML = '<h2>Catchment and water quality</h2><p>Trace the river catchment that drains to this point, or choose an area of your own such as a park, reserve or farm. Then compare its land-cover change since 2012 (tree planting, regenerating bush, harvest and clearance) with water-quality trends at monitoring sites and a satellite vegetation index.</p>' +
+      '<p class="dl"><button class="btn" type="button" id="catchGo">Analyse the catchment upstream of this point</button><button class="btn ghost" type="button" id="areaGo" aria-expanded="false" aria-controls="areaPanel">Use a custom area…</button></p><div id="areaPanel" hidden></div><div id="catchOut"></div>';
     $('catchGo').onclick = function () { run(P, id); };
-    if (P.opts && P.opts.catchment) run(P, id);
+    $('areaGo').onclick = function () {
+      var pn = $('areaPanel'), open = pn.hidden; pn.hidden = !open; this.setAttribute('aria-expanded', String(open));
+      if (open && !pn.dataset.ready && window.NZArea) { pn.dataset.ready = '1'; NZArea.panel(pn, P, function (A) { chooseArea(P, id, A); }); }
+    };
+    var o = P.opts || {};
+    if (o.areaObj) runArea(P, id, o.areaObj);
+    else if (o.area && window.NZArea) {
+      $('catchOut').innerHTML = '<p class="loadline" id="catchStatus">Loading the area from the link…</p>';
+      NZArea.fromHash(o.area).then(function (A) { if (R.runId() === id) runArea(P, id, A); }, function (e) { var s = $('catchStatus'); if (s) s.textContent = 'The area in this link could not be loaded (' + (e && e.message || e) + ').'; });
+    } else if (o.catchment) run(P, id);
+  }
+  // ---------- custom areas (area.js) ----------
+  function chooseArea(P, id, A) {
+    var pn = $('areaPanel'); if (pn) { pn.hidden = true; var b = $('areaGo'); if (b) b.setAttribute('aria-expanded', 'false'); }
+    if (NZArea.inside(P.x, P.y, A.xy)) runArea(P, id, A);
+    else R.choose(A.inside[0], A.inside[1], A.name, true, { areaObj: A, area: A.hash });   // move the report into the area
+  }
+  async function runArea(P, id, A) {
+    var out = $('catchOut'), go = $('catchGo'); if (!out) return;
+    if (go) go.disabled = true;
+    history.replaceState(null, '', '#' + P.lat.toFixed(5) + ',' + P.lon.toFixed(5) + (A.hash ? ',a=' + A.hash : ''));
+    out.innerHTML = '<p class="loadline" id="catchStatus">Preparing ' + esc(A.name) + '…</p>';
+    var st = function (t) { var e = $('catchStatus'); if (e) e.textContent = t; };
+    layer.clearLayers(); ndviLayer.clearLayers();
+    var poly = L.polygon(A.mp.map(function (p) { return p.map(function (r) { return r.map(function (q) { return [q[1], q[0]]; }); }); }), { color: NZArea.COL, weight: 2, fillOpacity: 0.08, interactive: false });
+    layer.addLayer(poly); layer.addTo(R.map); R.map.fitBounds(poly.getBounds(), { padding: [20, 20], maxZoom: 16 });
+    var b = A.bbox, keys = {};
+    for (var ty = Math.floor((N1 - b.y1) / FT); ty <= Math.floor((N1 - b.y0) / FT); ty++) for (var tx = Math.floor((b.x0 - E0) / FT); tx <= Math.floor((b.x1 - E0) / FT); tx++) keys[tx + '_' + ty] = 1;
+    st('Loading the river network…');
+    await ensureFlow(Object.keys(keys));
+    if (R.runId() !== id) return;
+    var SP = NZArea.spans(A.xy, FR), cols = [], rows = [], set = new Set(), k, j, best = -1, ba = 0;
+    for (k = 0; k < SP.length; k += 2) { var seg = SP[k + 1]; for (j = 0; j < seg.length; j += 2) for (var c = seg[j]; c <= seg[j + 1]; c++) { cols.push(c); rows.push(SP[k]); set.add(c * 100000 + SP[k]); } }
+    if (!cols.length) { var c0 = Math.floor((A.insideXY[0] - E0) / FR), r0 = Math.floor((N1 - A.insideXY[1]) / FR); cols.push(c0); rows.push(r0); set.add(c0 * 100000 + r0); }
+    for (k = 0; k < cols.length; k++) { var f = fcell(cols[k], rows[k]); if (f && f[0] && f[1] > ba) { ba = f[1]; best = k; } }   // where the largest stream leaves the area
+    var sc = best >= 0 ? cols[best] : cols[0], sr = best >= 0 ? rows[best] : rows[0];
+    var cat = { c: Int32Array.from(cols), r: Int32Array.from(rows), n: cols.length, inM: function (c, r) { return set.has(c * 100000 + r) ? 1 : 0; },
+      snap: { c: sc, r: sr, x: E0 + (sc + 0.5) * FR, y: N1 - (sr + 0.5) * FR, moved: 0, area: areaOf(ba) }, exit: best >= 0 };
+    if (cat.exit && cat.snap.area >= 0.5) { var sll = R.toLL(cat.snap.x, cat.snap.y); layer.addLayer(L.circleMarker([sll[1], sll[0]], { radius: 6, color: NZArea.COL, weight: 2, fillColor: '#fff', fillOpacity: 1 }).bindTooltip('The largest stream leaves the area here (' + fmtKm(cat.snap.area) + ' upstream)')); }
+    st('Summarising land cover in ' + fmtKm(A.area) + '…');
+    var lc = await landCoverArea(A, function (p) { st('Loading land cover… ' + Math.round(p * 100) + '%'); });
+    if (R.runId() !== id) return;
+    var W = null; try { W = await loadWQ(); } catch (e) { W = null; }
+    var inside = W ? sitesInArea(W.xy, A, cat).filter(function (s) { return W.by[s.i]; }) : [], down = W && !inside.length && cat.exit ? await downstreamSite(W, cat) : null;
+    var N = null; try { N = await loadNR(); } catch (e) { N = null; }
+    var nrIn = N ? sitesInArea(N.xy, A, cat) : [], nrDown = N && !nrIn.length && cat.exit ? await nrDownstream(N, cat) : null;
+    if (R.runId() !== id) return;
+    current = { kind: 'area', A: A, P: P, id: id, cat: cat, polys: null, lc: lc, lc100: lc, W: W, inside: inside, down: down, N: N, nrIn: nrIn, nrDown: nrDown, ndvi: null, alt: null, lidar: null, useL: false, lplan: null };
+    rerender(current);
+    if (go) go.disabled = false;
+  }
+  function sitesInArea(xy, A, cat) {          // monitoring sites inside the area, largest upstream area first
+    var out = [], b = A.bbox;
+    xy.forEach(function (p, i) {
+      if (p[0] < b.x0 || p[0] > b.x1 || p[1] < b.y0 || p[1] > b.y1 || !NZArea.inside(p[0], p[1], A.xy)) return;
+      var f = fcell(Math.floor((p[0] - E0) / FR), Math.floor((N1 - p[1]) / FR));
+      out.push({ i: i, d: Math.hypot(p[0] - cat.snap.x, p[1] - cat.snap.y), a: f ? areaOf(f[1]) : 0 });
+    });
+    return out.sort(function (p, q) { return q.a - p.a; });
+  }
+  function areaHTML(C) {
+    var A = C.A, lc = C.lc, a = lc.total, w12 = woody(lc.area[1]) / a * 100, w18 = woody(lc.area[2]) / a * 100, w23 = woody(lc.area[3]) / a * 100;
+    var osmUrl = A.osm ? 'https://www.openstreetmap.org/' + { N: 'node', W: 'way', R: 'relation' }[A.osm[0]] + '/' + A.osm.slice(1) : null;
+    var src = A.source === 'osm' ? esc(A.kind || 'Area') + ' boundary from <a href="' + osmUrl + '" target="_blank" rel="noopener">OpenStreetMap</a>'
+      : A.source === 'file' ? 'uploaded from ' + esc(A.file) : A.source === 'link' ? 'from a shared link' : 'drawn on the map';
+    return '<p class="areahead"><span class="sw" style="background:' + NZArea.COL + '"></span><b>' + esc(A.name) + '</b> · ' + src + '</p>' +
+      '<div class="kpis"><div><b>' + (A.area >= 100 ? Math.round(A.area).toLocaleString('en-NZ') : A.area >= 1 ? A.area.toFixed(1) : A.area.toFixed(2)) + ' km²</b><span>area</span></div>' +
+      '<div><b>' + w12.toFixed(1) + '% → ' + w23.toFixed(1) + '%</b><span>woody cover 2012 → 2023</span></div>' +
+      '<div><b>' + ((w23 - w12) >= 0 ? '+' : '') + (w23 - w12).toFixed(1) + ' pts</b><span>change in woody cover (' + ((w18 - w12) >= 0 ? '+' : '') + (w18 - w12).toFixed(1) + ' by 2018)</span></div>' +
+      '<div><b>' + C.inside.length + '</b><span>monitoring site' + (C.inside.length === 1 ? '' : 's') + ' in the area</span></div></div>' +
+      (C.cat.exit && C.cat.snap.area >= 0.5 ? '<p class="altbox">The largest stream in this area drains ' + fmtKm(C.cat.snap.area) + ' where it leaves the area (marked on the map). <button class="btn ghost" type="button" id="areaMain">Analyse that stream’s whole catchment</button></p>' : '') +
+      '<p class="note">Land cover is summarised from the 25 m LCDB pixels whose centres fall inside the area' + (lc.step > 1 ? ' (every ' + ({ 2: 'second', 3: 'third', 4: 'fourth', 5: 'fifth' }[lc.step] || lc.step + 'th') + ' pixel each way, as the area is large)' : '') + '. Monitoring sites count when they lie inside it; if none do, the report follows the 100 m river network from where the largest stream leaves the area to the nearest site downstream. An area is not a catchment: streams flowing into it also carry water from land outside it.' +
+      (A.hash ? '' : ' This uploaded boundary has too many corners to fit in a link; share the GeoJSON instead.') + (A.source === 'osm' ? ' Boundary © OpenStreetMap contributors (ODbL).' : '') + '</p>';
   }
   async function run(P, id, force) {
     var out = $('catchOut'), go = $('catchGo'); if (!out) return;
@@ -543,10 +647,11 @@
   }
   function rerender(C) {
     var out = $('catchOut'); if (!out) return;
-    out.innerHTML = summaryHTML(C) + landHTML(C) + wqHTML(C) + nrHTML(C) + ndviShell() + exportHTML(C);
+    out.innerHTML = (C.A ? areaHTML(C) : summaryHTML(C)) + landHTML(C) + wqHTML(C) + nrHTML(C) + ndviShell(C) + exportHTML(C);
     wire(C);
   }
-  function areaKm(C) { return C.useL ? C.lidar.area : C.cat.n * 0.01; }
+  function areaKm(C) { return C.A ? C.A.area : C.useL ? C.lidar.area : C.cat.n * 0.01; }
+  function noun(C) { return C.A ? 'area' : 'catchment'; }
   function catBounds(cat) {
     var c0 = Infinity, c1 = -Infinity, r0 = Infinity, r1 = -Infinity;
     for (var i = 0; i < cat.n; i++) { var c = cat.c[i], r = cat.r[i]; if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r; }
@@ -637,7 +742,7 @@
     var planted = sumTr(lc.tr, ['pasture', 'crop', 'natgrass', 'exshrub', 'regen', 'harv'], ['exotic']), regen = sumTr(lc.tr, ['pasture', 'crop', 'natgrass', 'exshrub', 'exotic', 'harv', 'urban'], ['native', 'regen']);
     var harvest = sumTr(lc.tr, ['exotic'], ['harv']), cleared = sumTr(lc.tr, ['native', 'regen', 'exotic', 'exshrub', 'harv'], ['pasture', 'crop', 'urban']);
     var ripT = woody(lc.rip[1]), ripE = woody(lc.rip[3]), ripA = lc.rip[1].reduce(function (s, v) { return s + v; }, 0);
-    return '<h3>Land cover in the catchment (LCDB)</h3>' + bars +
+    return '<h3>Land cover in the ' + noun(C) + ' (LCDB)</h3>' + bars +
       '<div class="tblwrap"><table class="near lc"><thead><tr><th>Cover</th>' + EPY.map(function (y) { return '<th class="n">' + R.season(y) + '</th>'; }).join('') + '<th class="n">2012→2023</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<h3>Changes since 2012</h3><ul class="chg">' +
       '<li><b>' + fmtKm(planted) + '</b> became plantation forest (new planting, including carbon forestry)</li>' +
@@ -654,19 +759,20 @@
     if (!C.W) return '<h3>Water quality</h3><p class="muted">The water-quality data could not be loaded.</p>';
     var W = C.W, h = '<h3>River water quality at monitored sites</h3>';
     if (C.inside.length) {
-      var opts = C.inside.map(function (s, k) { return '<option value="' + s.i + '"' + (k ? '' : ' selected') + '>' + esc(W.sites[s.i][0]) + (s.d < 300 ? ' (at the outlet)' : ' (' + R.fmtDist(s.d) + ' from the outlet, ' + (s.a >= 1 ? Math.round(s.a) : s.a.toFixed(1)) + ' km² upstream)') + '</option>'; }).join('');
+      var opts = C.inside.map(function (s, k) { return '<option value="' + s.i + '"' + (k ? '' : ' selected') + '>' + esc(W.sites[s.i][0]) + (C.A ? ' (' + (s.a >= 1 ? Math.round(s.a) : s.a.toFixed(1)) + ' km² upstream)' : s.d < 300 ? ' (at the outlet)' : ' (' + R.fmtDist(s.d) + ' from the outlet, ' + (s.a >= 1 ? Math.round(s.a) : s.a.toFixed(1)) + ' km² upstream)') + '</option>'; }).join('');
       h += '<p><label>Site <select id="wqSite">' + opts + '</select></label></p><div id="wqTable">' + siteTable(W, C.inside[0].i) + '</div>';
     } else if (C.down) {
-      h += '<p>No monitored site lies inside this catchment. The nearest site downstream is ' + esc(W.sites[C.down.i][0]) + ', about ' + R.fmtDist(C.down.d) + ' down the river, so its results include this catchment as part of a larger one.</p>' + siteTable(W, C.down.i);
-    } else h += '<p class="muted">No monitored site lies in or close downstream of this catchment.</p>';
+      h += (C.A ? '<p>No monitored site lies inside this area. The nearest site downstream of where its largest stream leaves the area is ' + esc(W.sites[C.down.i][0]) + ', about ' + R.fmtDist(C.down.d) + ' further down the river, so its results reflect a larger catchment.</p>'
+        : '<p>No monitored site lies inside this catchment. The nearest site downstream is ' + esc(W.sites[C.down.i][0]) + ', about ' + R.fmtDist(C.down.d) + ' down the river, so its results include this catchment as part of a larger one.</p>') + siteTable(W, C.down.i);
+    } else h += '<p class="muted">No monitored site lies in or close downstream of this ' + noun(C) + '.</p>';
     return h + '<p class="note">State and trends from the Ministry for the Environment and Stats NZ (data from regional councils and NIWA, analysed by Whitehead et al. 2021; CC BY 4.0). Trend periods end in 2020, so compare them with land-cover change from 2012 to 2018 as well as to 2023. More recent data for each site: <a href="https://www.lawa.org.nz/explore-data/river-quality/" target="_blank" rel="noopener">LAWA</a>.</p>';
   }
-  function ndviShell() {
-    return '<h3>Satellite vegetation index (Sentinel-2)</h3><p>Summer NDVI from one clear Sentinel-2 scene per summer since 2018/19, sampled across the catchment directly from the Earth Search archive. It downloads about 5 to 60 MB depending on catchment size.</p>' +
+  function ndviShell(C) {
+    return '<h3>Satellite vegetation index (Sentinel-2)</h3><p>Summer NDVI from one clear Sentinel-2 scene per summer since 2018/19, sampled across the ' + noun(C) + ' directly from the Earth Search archive. It downloads about 5 to 60 MB depending on ' + noun(C) + ' size.</p>' +
       '<p><button class="btn ghost" type="button" id="ndviGo">Compute the summer NDVI series</button></p><div id="ndviOut"></div>';
   }
   function exportHTML(C) {
-    return '<h3>Download for analysis</h3><p class="dl"><button class="btn ghost" type="button" data-dl="geojson">Catchment outline (GeoJSON)</button> <button class="btn ghost" type="button" data-dl="lc">Land cover by year (CSV)</button> ' +
+    return '<h3>Download for analysis</h3><p class="dl"><button class="btn ghost" type="button" data-dl="geojson">' + (C.A ? 'Area' : 'Catchment') + ' outline (GeoJSON)</button> <button class="btn ghost" type="button" data-dl="lc">Land cover by year (CSV)</button> ' +
       '<button class="btn ghost" type="button" data-dl="tr">Transitions 2012→2023 (CSV)</button> <button class="btn ghost" type="button" data-dl="wq">Water-quality trends (CSV)</button> ' +
       (C.nrIn.length || C.nrDown ? '<button class="btn ghost" type="button" data-dl="nr">NIWA annual medians since 1989 (CSV)</button> ' : '') + '<button class="btn ghost" type="button" data-dl="stac">Sentinel-2 search (JSON)</button></p>';
   }
@@ -676,6 +782,7 @@
     var ab = $('altGo'); if (ab) ab.onclick = function () { run(C.P, C.id, { c: C.alt.c, r: C.alt.r }); };
     var lg = $('lidarGo'); if (lg) lg.onclick = function () { runLidar(C); };
     var lm = $('lidarMode'); if (lm) lm.onclick = function () { setMode(C, !C.useL); };
+    var am = $('areaMain'); if (am) am.onclick = function () { run(C.P, C.id, { c: C.cat.snap.c, r: C.cat.snap.r }); };
     $('ndviGo').onclick = async function () {
       var b = this; b.disabled = true; var o = $('ndviOut');
       o.innerHTML = '<p class="loadline" id="ndviStatus">Starting…</p>';
@@ -688,7 +795,7 @@
   }
   function ndviHTML(C) {
     var rs = C.ndvi.results.filter(function (r) { return !r.none && r.valid >= 0.3; });
-    if (!rs.length) return '<p class="muted">No clear summer scenes were found for this catchment.</p>';
+    if (!rs.length) return '<p class="muted">No clear summer scenes were found for this ' + noun(C) + '.</p>';
     var w = 600, h = 200, x0 = 44, x1 = 590, yT = 14, yB = 170, ya = 2019, yb = 2026;
     var sx = function (y) { return x0 + (y - ya) / (yb - ya) * (x1 - x0); }, sy = function (v) { return yB - v * (yB - yT); };
     var svg = '<svg class="ndvi" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="Summer NDVI by year">';
@@ -719,20 +826,21 @@
   }
   function outlineLL(C) {                     // active outline as GeoJSON polygon coordinates [lon, lat]
     var f = function (x, y) { var ll = R.toLL(x, y); return [+ll[0].toFixed(6), +ll[1].toFixed(6)]; };
+    if (C.A) return C.A.mp.map(function (p) { return p.map(function (r) { return r.map(function (q) { return [+q[0].toFixed(6), +q[1].toFixed(6)]; }); }); });
     if (C.useL) return C.lidar.polys.map(function (p) { return p.map(function (ring) { return ring.map(function (q) { return f(q[0], q[1]); }); }); });
     return C.polys.map(function (p) { return p.map(function (r) { return r.pts.map(function (q) { return f(E0 + q[0] * FR, N1 - q[1] * FR); }); }); });
   }
   function download(C, kind) {
-    var name = 'catchment_' + C.P.lat.toFixed(4) + '_' + C.P.lon.toFixed(4), txt, type = 'text/csv';
+    var name = C.A ? 'area_' + (C.A.name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 40) || 'custom') : 'catchment_' + C.P.lat.toFixed(4) + '_' + C.P.lon.toFixed(4), txt, type = 'text/csv';
     if (kind === 'geojson') {
-      var coords = outlineLL(C), T = C.lidar, o = C.useL ? T.outlet : C.cat.snap, sll = R.toLL(o.x, o.y);
-      var props = C.useL ? { area_km2: +T.area.toFixed(3), area_100m_grid_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6),
+      var coords = outlineLL(C), T = C.lidar, o = C.useL && !C.A ? T.outlet : C.cat.snap, sll = R.toLL(o.x, o.y);
+      var props = C.A ? { name: C.A.name, kind: C.A.kind || null, source: C.A.source === 'osm' ? 'OpenStreetMap (ODbL)' : C.A.source, osm_id: C.A.osm || null, area_km2: +C.A.area.toFixed(4), created: new Date().toISOString() } : C.useL ? { area_km2: +T.area.toFixed(3), area_100m_grid_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6),
         method: 'D8 priority-flood on the LINZ New Zealand LiDAR 1m DEM read at ' + T.r + ' m' + (T.share8 > 0 ? ', with the New Zealand Contour-Interpolated 8m DEM where there is no LiDAR (' + (T.share8 * 100).toFixed(1) + '% of the catchment)' : ''),
         dem_sheets: T.sheets.join(' '), source: 'Toitū Te Whenua LINZ, CC BY 4.0', created: new Date().toISOString() }
         : { area_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6), method: '100 m D8 flow directions from LINZ-contour DEM with Topo50 rivers burnt in (priority-flood)', created: new Date().toISOString() };
       txt = JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: props,
         geometry: coords.length === 1 ? { type: 'Polygon', coordinates: coords[0] } : { type: 'MultiPolygon', coordinates: coords } }] });
-      type = 'application/geo+json'; name += C.useL ? '_lidar.geojson' : '.geojson';
+      type = 'application/geo+json'; name += C.useL && !C.A ? '_lidar.geojson' : '.geojson';
     } else if (kind === 'lc') {
       txt = 'group,' + EPY.map(function (y) { return 'km2_' + y; }).join(',') + '\n' + GROUPS.map(function (g, i) { return '"' + g[1] + '",' + EPY.map(function (y, e) { return C.lc.area[e][i].toFixed(4); }).join(','); }).join('\n') +
         '\n\nlcdb_class,' + EPY.map(function (y) { return 'km2_' + y; }).join(',') + '\n' + Object.keys(R.LCDB).map(function (k) { return '"' + R.LCDB[k][0] + '",' + EPY.map(function (y, e) { return (C.lc.cls[e][k] || 0).toFixed(4); }).join(','); }).join('\n') + '\n';
