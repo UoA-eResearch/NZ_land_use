@@ -86,7 +86,12 @@
       return closeRing(pts);
     }); });
   }
-  async function getJSON(url) { var r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); }
+  async function getJSON(url) {                      // Nominatim sometimes turns a request away when busy, so try once more after 2 s
+    for (var i = 0; ; i++) {
+      try { var r = await fetch(url); if (!r.ok) throw new Error('HTTP ' + r.status); return await r.json(); }
+      catch (e) { if (i >= 1) throw e; await new Promise(function (res) { setTimeout(res, 2000); }); }
+    }
+  }
   async function lookup(osm, extra) {                 // geometry of an OSM object from Nominatim, e.g. R16793896
     var js = await getJSON(NOMINATIM + 'lookup?osm_ids=' + encodeURIComponent(osm) + '&format=jsonv2&polygon_geojson=1&polygon_threshold=0.00001');
     var r = js && js[0];
@@ -162,9 +167,9 @@
     return out;
   }
   async function search(q) {
-    var js = await getJSON(NOMINATIM + 'search?q=' + encodeURIComponent(q) + '&countrycodes=nz&format=jsonv2&polygon_geojson=1&polygon_threshold=0.00001&limit=15');
+    var js = await getJSON(NOMINATIM + 'search?q=' + encodeURIComponent(q) + '&countrycodes=nz&format=jsonv2&polygon_geojson=1&polygon_threshold=0.00001&extratags=1&limit=15');
     return js.filter(function (r) { return r.geojson && /Polygon/.test(r.geojson.type); }).map(function (r) {
-      return { osm: r.osm_type[0].toUpperCase() + r.osm_id, name: r.name || r.display_name.split(',')[0], kind: kindOf({ type: r.type }), where: r.display_name.split(',').slice(1, 3).join(',').trim(), geojson: r.geojson, km2: geomArea(r.geojson) };
+      return { osm: r.osm_type[0].toUpperCase() + r.osm_id, name: r.name || r.display_name.split(',')[0], kind: kindOf(Object.assign({}, r.extratags || {}, { type: r.type })), where: r.display_name.split(',').slice(1).map(function (x) { return x.trim(); }).filter(function (x) { return x && !/^\d/.test(x); }).slice(0, 2).join(', '), geojson: r.geojson, km2: geomArea(r.geojson) };
     });
   }
 
@@ -268,7 +273,7 @@
         found = list;
         d.innerHTML = list.length ? list.map(itemHTML).join('') : '<p class="muted">No areas with a mapped boundary match “' + esc(q) + '”.</p>';
         [].forEach.call(d.querySelectorAll('.areaitem'), function (b) { b.onclick = function () { var o = found[+b.dataset.k]; go(Promise.resolve().then(function () { return make(o.geojson, { name: o.name, kind: o.kind, source: 'osm', osm: o.osm }); })); }; });
-      }, function () { d.innerHTML = '<p class="muted">The search service is unavailable right now.</p>'; });
+      }, function () { d.innerHTML = '<p class="muted">The OpenStreetMap search service did not answer. Try again in a moment, or draw the area instead.</p>'; });
     };
     $('areaDraw').onclick = function () { say('Click the map to add corners; click the first corner, double-click or press Finish to close the area.'); startDraw(function (g) { go(Promise.resolve().then(function () { return make(g, { name: 'Drawn area', source: 'drawn' }); })); }, say); };
     $('areaFile').onchange = function () { var f = this.files && this.files[0]; if (f) go(fromFile(f)); this.value = ''; };
