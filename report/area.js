@@ -93,10 +93,10 @@
     }
   }
   async function lookup(osm, extra) {                 // geometry of an OSM object from Nominatim, e.g. R16793896
-    var js = await getJSON(NOMINATIM + 'lookup?osm_ids=' + encodeURIComponent(osm) + '&format=jsonv2&polygon_geojson=1&polygon_threshold=0.00001');
+    var js = await getJSON(NOMINATIM + 'lookup?osm_ids=' + encodeURIComponent(osm) + '&format=jsonv2&polygon_geojson=1&polygon_threshold=0.00001&extratags=1');
     var r = js && js[0];
     if (!r || !r.geojson || !/Polygon/.test(r.geojson.type)) throw new Error('OpenStreetMap has no boundary for this feature');
-    return make(r.geojson, Object.assign({ name: r.name || r.display_name.split(',')[0], kind: kindOf({ type: r.type, category: r.category }), source: 'osm', osm: osm }, extra || {}));
+    return make(r.geojson, Object.assign({ name: r.name || r.display_name.split(',')[0], kind: kindOf(Object.assign({}, r.extratags || {}, { type: r.type })), source: 'osm', osm: osm }, extra || {}));
   }
   async function fromHash(h) {
     if (/^o\.[NWR]\d+$/.test(h)) return lookup(h.slice(2));
