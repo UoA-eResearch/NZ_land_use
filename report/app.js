@@ -315,7 +315,7 @@
     rings.clearLayers();
     [250, 500].forEach(function (r) { rings.addLayer(L.circle([lat, lon], { radius: r, color: '#b23f2a', weight: 1, dashArray: '4 4', fill: false, interactive: false })); });
     if (fly) map.setView([lat, lon], Math.max(map.getZoom(), 15));
-    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5) + (cur.opts.catchment ? ',c' : ''));
+    history.replaceState(null, '', '#' + lat.toFixed(5) + ',' + lon.toFixed(5) + (cur.opts.catchment ? ',c' : '') + (cur.opts.catchment && cur.opts.lidar ? ',l' : ''));
     if (window.NZCatch) NZCatch.clear();
     buildReport(++runId);
   }
@@ -554,7 +554,7 @@
   window.NZReport = { choose: choose, tileId: tileId, map: map, toNZTM: toNZTM, toLL: toLL, esc: esc, season: season, fmtDist: fmtDist,
     lcdbTile: lcdbTile, loadHist: loadHist, inflate: inflate, once: once, getJSON: getJSON, LCDB: LCDB, LY: LY, hexRGB: hexRGB,
     current: function () { return cur; }, runId: function () { return runId; } };
-  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(,c)?/);
+  var m = location.hash.match(/^#(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)(,c)?(,l)?/);
   // wait until catchment.js (loaded after this file) is ready
-  if (m) document.addEventListener('DOMContentLoaded', function () { choose(+m[1], +m[2], null, true, { catchment: !!m[3] }); });
+  if (m) document.addEventListener('DOMContentLoaded', function () { choose(+m[1], +m[2], null, true, { catchment: !!m[3], lidar: !!(m[3] && m[4]) }); });
 })();

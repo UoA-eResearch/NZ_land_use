@@ -205,7 +205,43 @@
         tr[g[1] * G + g[3]] += S; tr18[g[1] * G + g[2]] += S;
       }
     }
-    return { area: area, cls: cls, rip: rip, tr: tr, tr18: tr18, total: cat.n * 0.01 };
+    return { area: area, cls: cls, rip: rip, tr: tr, tr18: tr18, total: cat.n * 0.01, ripNote: '100 m cells with at least 0.5 km² upstream' };
+  }
+  // the same summary for a LiDAR catchment (lidar.js): every 25 m LCDB pixel whose centre falls in the traced cells
+  async function landCoverL(T, progress) {
+    var hist = await R.loadHist(), win = T.win, r = win.r, W = win.W, H = win.H, P = 25, S = 0.000625, i, x, y;
+    var minx = W, maxx = 0, miny = H, maxy = 0;
+    for (i = 0; i < T.cells.length; i++) { x = T.cells[i] % W; y = (T.cells[i] - x) / W; if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y; }
+    var gx0 = Math.floor((win.x0 + minx * r - E0) / P), gx1 = Math.floor((win.x0 + (maxx + 1) * r - E0) / P);
+    var gy0 = Math.floor((N1 - (win.y1 - miny * r)) / P), gy1 = Math.floor((N1 - (win.y1 - (maxy + 1) * r)) / P), gw = gx1 - gx0 + 1, gh = gy1 - gy0 + 1;
+    var need = {}, tiles = {}, done = 0;
+    for (y = Math.floor(gy0 / 256); y <= Math.floor(gy1 / 256); y++) for (x = Math.floor(gx0 / 256); x <= Math.floor(gx1 / 256); x++) need[x + '_' + y] = 1;
+    var keys = Object.keys(need), queue = keys.slice();
+    async function worker() { while (queue.length) { var k = queue.shift(), p = k.split('_'); tiles[k] = await R.lcdbTile(+p[0], +p[1]); done++; progress && progress(done / keys.length); } }
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    // riparian zone: LCDB pixels within about 50 m of a LiDAR stream draining at least 0.5 km2
+    var rip = new Uint8Array(gw * gh), thr = 0.5e6 / (r * r);
+    for (i = 0; i < T.cells.length; i++) {
+      var c = T.cells[i]; if (T.acc[c] < thr) continue;
+      x = c % W; y = (c - x) / W;
+      var gx = Math.floor((win.x0 + (x + 0.5) * r - E0) / P) - gx0, gy = Math.floor((N1 - (win.y1 - (y + 0.5) * r)) / P) - gy0;
+      for (var a = -2; a <= 2; a++) for (var b = -2; b <= 2; b++) if (a * a + b * b <= 4 && gx + a >= 0 && gy + b >= 0 && gx + a < gw && gy + b < gh) rip[(gy + b) * gw + gx + a] = 1;
+    }
+    var area = EPY.map(function () { return new Float64Array(G); }), cls = EPY.map(function () { return {}; });
+    var ripA = EPY.map(function () { return new Float64Array(G); }), tr = new Float64Array(G * G), tr18 = new Float64Array(G * G), total = 0;
+    for (var py = gy0; py <= gy1; py++) {
+      var j = Math.floor((win.y1 - (N1 - (py + 0.5) * P)) / r); if (j < 0 || j >= H) continue;
+      var Tr = Math.floor(py / 256), oy = (py - Tr * 256) * 256;
+      for (var px = gx0; px <= gx1; px++) {
+        var ii = Math.floor((E0 + (px + 0.5) * P - win.x0) / r); if (ii < 0 || ii >= W || !T.mask[j * W + ii]) continue;
+        var Tc = Math.floor(px / 256), L = tiles[Tc + '_' + Tr], h = L ? L.pal[L.idx[oy + px - Tc * 256]] : 0, Hh = h ? hist[h - 1] : null;
+        var g = EPY.map(function (yr, e) { var code = Hh ? Hh[EP[yr]] : 0; cls[e][code] = (cls[e][code] || 0) + S; return CODE2G[code]; });
+        var st = rip[(py - gy0) * gw + px - gx0];
+        for (var e = 0; e < 4; e++) { area[e][g[e]] += S; if (st) ripA[e][g[e]] += S; }
+        tr[g[1] * G + g[3]] += S; tr18[g[1] * G + g[2]] += S; total += S;
+      }
+    }
+    return { area: area, cls: cls, rip: ripA, tr: tr, tr18: tr18, total: total, ripNote: 'within about 50 m of LiDAR-traced streams draining at least 0.5 km²' };
   }
   function woody(a) { return WOODY.reduce(function (s, g) { return s + a[g]; }, 0); }
 
@@ -333,7 +369,7 @@
       return h + '<div id="nrOut">' + nrSite(N, C.nrIn[0].i) + '</div>' + note;
     }
     if (C.nrDown) {
-      var A = N.area[C.nrDown.i], a = C.cat.n * 0.01, share = A ? a / A * 100 : null;
+      var A = N.area[C.nrDown.i], a = areaKm(C), share = A ? a / A * 100 : null;
       h += '<p>No NIWA long-term site lies in this catchment. The nearest one downstream is ' + esc(N.sites[C.nrDown.i][1]) + ', about ' + R.fmtDist(C.nrDown.d) + ' down the river' +
         (share != null ? '; this catchment is ' + (share >= 10 ? Math.round(share) : share >= 1 ? share.toFixed(1) : '<1') + '% of the ' + fmtKm(A) + ' that drains to it, so its record ' + (share >= 50 ? 'mostly reflects this catchment' : 'mixes in a lot of other land') : '') + '.</p>';
       return h + '<div id="nrOut">' + nrSite(N, C.nrDown.i) + '</div>' + note;
@@ -404,12 +440,23 @@
     var polys = geom.type === 'Polygon' ? [geom.coordinates] : geom.coordinates;
     return polys.some(function (p) { return inRing(lon, lat, p[0]); });
   }
-  async function ndviSeries(cat, ll, status) {
-    var n = cat.n, step = Math.max(1, Math.floor(n / 2500)), pts = [];
-    for (var i = 0; i < n; i += step) { var X = E0 + (cat.c[i] + 0.5) * FR, Y = N1 - (cat.r[i] + 0.5) * FR, q = R.toLL(X, Y); pts.push(q); }
+  function samplePts(C) {                      // up to ~2,500 NZTM points spread over the active catchment
+    var out = [], i, step;
+    if (C.useL) {
+      var T = C.lidar, W = T.win.W, r = T.win.r, cells = Int32Array.from(T.cells).sort();
+      step = Math.max(1, Math.floor(cells.length / 2500));
+      for (i = 0; i < cells.length; i += step) { var x = cells[i] % W, y = (cells[i] - x) / W; out.push([T.win.x0 + (x + 0.5) * r, T.win.y1 - (y + 0.5) * r]); }
+    } else {
+      var cat = C.cat; step = Math.max(1, Math.floor(cat.n / 2500));
+      for (i = 0; i < cat.n; i += step) out.push([E0 + (cat.c[i] + 0.5) * FR, N1 - (cat.r[i] + 0.5) * FR]);
+    }
+    return out;
+  }
+  async function ndviSeries(xy, areaKm2, status) {
+    var pts = xy.map(function (p) { return R.toLL(p[0], p[1]); }), i;
     var lons = pts.map(function (p) { return p[0]; }), lats = pts.map(function (p) { return p[1]; });
     var bbox = [Math.min.apply(null, lons), Math.min.apply(null, lats), Math.max.apply(null, lons), Math.max.apply(null, lats)];
-    var targetRes = n * 0.01 < 60 ? 20 : n * 0.01 < 1500 ? 40 : 80, results = [], years = [];
+    var targetRes = areaKm2 < 60 ? 20 : areaKm2 < 1500 ? 40 : 80, results = [], years = [];
     for (var y = 2019; y <= 2026; y++) years.push(y);
     for (var yi = 0; yi < years.length; yi++) {
       var yr = years[yi];
@@ -462,7 +509,7 @@
   }
   async function run(P, id, force) {
     var out = $('catchOut'), go = $('catchGo'); if (!out) return;
-    go.disabled = true; history.replaceState(null, '', '#' + P.lat.toFixed(5) + ',' + P.lon.toFixed(5) + ',c');
+    go.disabled = true; history.replaceState(null, '', '#' + P.lat.toFixed(5) + ',' + P.lon.toFixed(5) + ',c' + (P.opts && P.opts.lidar && !force ? ',l' : ''));
     out.innerHTML = '<p class="loadline" id="catchStatus">Tracing the catchment…</p>';
     var st = function (t) { var e = $('catchStatus'); if (e) e.textContent = t; };
     var cat = await delineate(P.x, P.y, function (p) { st('Tracing the catchment… ' + Math.round(p * 100) + '%'); }, force);
@@ -487,23 +534,93 @@
     var alt = force ? null : await snap(P.x, P.y, 6);   // a much larger river within 600 m?
     if (alt && (alt.c === cat.snap.c && alt.r === cat.snap.r || areaOf(alt.a) < 3 * cat.snap.area)) alt = null;
     if (R.runId() !== id) return;
-    current = { P: P, cat: cat, polys: polys, lc: lc, W: W, inside: inside, down: down, N: N, nrIn: nrIn, nrDown: nrDown, ndvi: null, alt: alt };
-    out.innerHTML = summaryHTML(current) + landHTML(current) + wqHTML(current) + nrHTML(current) + ndviShell() + exportHTML(current);
-    wire(current);
-    var ab = $('altGo'); if (ab) ab.onclick = function () { run(P, id, { c: alt.c, r: alt.r }); };
+    current = { P: P, id: id, cat: cat, polys: polys, lc: lc, lc100: lc, W: W, inside: inside, down: down, N: N, nrIn: nrIn, nrDown: nrDown, ndvi: null, alt: alt,
+      lidar: null, useL: false, lplan: window.NZLidar ? NZLidar.plan(catBounds(cat)) : null };
+    if (current.lplan) { try { current.lcov = await NZLidar.coverage(current.lplan); } catch (e) { current.lcov = null; } if (R.runId() !== id) return; }
+    rerender(current);
     go.disabled = false;
+    if (P.opts && P.opts.lidar && !force && current.lplan && !(current.lcov && !current.lcov.lidar)) runLidar(current);
+  }
+  function rerender(C) {
+    var out = $('catchOut'); if (!out) return;
+    out.innerHTML = summaryHTML(C) + landHTML(C) + wqHTML(C) + nrHTML(C) + ndviShell() + exportHTML(C);
+    wire(C);
+  }
+  function areaKm(C) { return C.useL ? C.lidar.area : C.cat.n * 0.01; }
+  function catBounds(cat) {
+    var c0 = Infinity, c1 = -Infinity, r0 = Infinity, r1 = -Infinity;
+    for (var i = 0; i < cat.n; i++) { var c = cat.c[i], r = cat.r[i]; if (c < c0) c0 = c; if (c > c1) c1 = c; if (r < r0) r0 = r; if (r > r1) r1 = r; }
+    return { x0: E0 + c0 * FR, x1: E0 + (c1 + 1) * FR, y0: N1 - (r1 + 1) * FR, y1: N1 - r0 * FR };
+  }
+
+  // ---------- LiDAR outline (lidar.js) ----------
+  async function runLidar(C) {
+    var btn = $('lidarGo'), st = function (t) { var e = $('lidarStatus'); if (e) { e.hidden = false; e.textContent = t; } };
+    var alive = function () { return current === C && R.runId() === C.id; };
+    if (btn) btn.disabled = true;
+    try {
+      var T = await NZLidar.trace({
+        bounds: catBounds(C.cat), outlet: { x: C.cat.snap.x, y: C.cat.snap.y, area: C.cat.n * 0.01 }, progress: st, alive: alive,
+        prepare: function (c0, r0, c1, r1) { var ks = {}; for (var ty = Math.floor(r0 / TS); ty <= Math.floor(r1 / TS); ty++) for (var tx = Math.floor(c0 / TS); tx <= Math.floor(c1 / TS); tx++) ks[tx + '_' + ty] = 1; return ensureFlow(Object.keys(ks)); },
+        land: function (c, r) { var f = fcell(c, r); return f && f[0] ? 1 : 0; }
+      });
+      if (!T || !alive()) return;
+      st('Summarising land cover in the LiDAR catchment…');
+      T.lc = await landCoverL(T, function (p) { st('Loading land cover… ' + Math.round(p * 100) + '%'); });
+      if (!alive()) return;
+      C.lidar = T; setMode(C, true);
+    } catch (e) {
+      if (!alive()) return;
+      st('LiDAR tracing did not work here (' + (e && e.message || e) + ').');
+      if (btn) btn.disabled = false;
+    }
+  }
+  function setMode(C, useL) {
+    C.useL = useL; C.lc = useL ? C.lidar.lc : C.lc100; C.ndvi = null; ndviLayer.clearLayers();
+    rerender(C); drawOutline(C);
+    history.replaceState(null, '', '#' + C.P.lat.toFixed(5) + ',' + C.P.lon.toFixed(5) + ',c' + (useL ? ',l' : ''));
+  }
+  function llRing(ring) { return ring.map(function (p) { var ll = R.toLL(p[0], p[1]); return [ll[1], ll[0]]; }); }
+  function drawOutline(C) {                    // the active outline solid, the other one dashed
+    layer.clearLayers();
+    var solid = { color: '#23698a', weight: 2, fillOpacity: 0.06, interactive: false }, dashed = { color: '#23698a', weight: 1.5, dashArray: '5 5', fill: false, interactive: false };
+    layer.addLayer(L.polygon(C.polys.map(function (p) { return p.map(ringLL); }), C.useL ? dashed : solid));
+    if (C.lidar) layer.addLayer(L.polygon(C.lidar.polys.map(function (p) { return p.map(llRing); }), C.useL ? solid : dashed));
+    var o = C.useL ? C.lidar.outlet : C.cat.snap, sll = R.toLL(o.x, o.y);
+    layer.addLayer(L.circleMarker([sll[1], sll[0]], { radius: 6, color: '#23698a', weight: 2, fillColor: '#fff', fillOpacity: 1 }).bindTooltip('Catchment outlet'));
+    layer.addTo(R.map);
+  }
+  function lidarHTML(C) {
+    var T = C.lidar;
+    if (T) {
+      var a100 = C.cat.n * 0.01, d = (T.area - a100) / a100 * 100;
+      var only8 = T.share8 > 0.99, what = only8 ? 'the 8 m contour DEM (there is no LiDAR here yet)' : 'the LINZ 1 m LiDAR elevation model';
+      return '<div class="lidarbox"><p>' + (C.useL
+        ? '<b>Outline and land cover from ' + (only8 ? 'the 8 m DEM' : 'LiDAR') + '.</b> Traced on ' + what + ' read at ' + T.r + '&nbsp;m: ' + fmtKm(T.area) + ', against ' + fmtKm(a100) + ' from the 100 m flow grid (' + (d >= 0 ? '+' : '−') + Math.abs(d).toFixed(0) + '%, dashed on the map).'
+        : '<b>' + (only8 ? '8 m DEM' : 'LiDAR') + ' outline available.</b> ' + fmtKm(T.area) + ' traced at ' + T.r + '&nbsp;m (dashed on the map). The figures below use the 100 m flow grid.') +
+        (T.share8 > 0.01 && !only8 ? ' About ' + Math.round(T.share8 * 100) + '% of it has no LiDAR yet, so the 8 m contour DEM was used there.' : '') +
+        (Math.abs(d) > 50 ? ' Outlines this different usually mean flat land with drains and culverts, where neither is reliable; check them against the aerial photos.' : '') +
+        (T.edge ? ' The catchment reaches the edge of the area read, so it may be larger than shown.' : '') +
+        ' <button class="btn ghost" type="button" id="lidarMode">' + (C.useL ? 'Use the 100 m outline' : 'Use the LiDAR outline') + '</button></p></div>';
+    }
+    if (!C.lplan || !window.NZLidar) return '';
+    if (C.lcov && !C.lcov.lidar) return '<p class="note">No LiDAR has been published for this area yet, so the outline cannot be sharpened.</p>';
+    return '<div class="lidarbox"><p><b>Sharpen the outline with LiDAR.</b> Re-trace this catchment on the LINZ 1 m LiDAR elevation model, read at ' + C.lplan.r + '&nbsp;m (about ' + Math.max(1, Math.round(C.lplan.mb)) + '&nbsp;MB to download). It helps most for catchments of a few km² and on flat land, where the 100 m grid can put the divide in the wrong place. ' +
+      '<button class="btn ghost" type="button" id="lidarGo">Trace with LiDAR</button></p><p class="loadline" id="lidarStatus" hidden></p></div>';
   }
   function summaryHTML(C) {
-    var a = C.cat.n * 0.01, lc = C.lc, w12 = woody(lc.area[1]) / a * 100, w18 = woody(lc.area[2]) / a * 100, w23 = woody(lc.area[3]) / a * 100;
-    return '<div class="kpis"><div><b>' + (a >= 100 ? Math.round(a).toLocaleString('en-NZ') : a.toFixed(1)) + ' km²</b><span>catchment area</span></div>' +
+    var A = areaKm(C), lc = C.lc, a = lc.total, w12 = woody(lc.area[1]) / a * 100, w18 = woody(lc.area[2]) / a * 100, w23 = woody(lc.area[3]) / a * 100;
+    return '<div class="kpis"><div><b>' + (A >= 100 ? Math.round(A).toLocaleString('en-NZ') : A >= 1 ? A.toFixed(1) : A.toFixed(2)) + ' km²</b><span>catchment area' + (C.useL ? (C.lidar.share8 > 0.99 ? ' (8 m DEM)' : ' (LiDAR)') : '') + '</span></div>' +
       '<div><b>' + w12.toFixed(1) + '% → ' + w23.toFixed(1) + '%</b><span>woody cover 2012 → 2023</span></div>' +
       '<div><b>' + ((w23 - w12) >= 0 ? '+' : '') + (w23 - w12).toFixed(1) + ' pts</b><span>change in woody cover (' + ((w18 - w12) >= 0 ? '+' : '') + (w18 - w12).toFixed(1) + ' by 2018)</span></div>' +
       '<div><b>' + C.inside.length + '</b><span>monitoring site' + (C.inside.length === 1 ? '' : 's') + ' in the catchment</span></div></div>' +
       (C.alt ? '<p class="altbox">A larger river (' + fmtKm(areaOf(C.alt.a)) + ' upstream) runs about ' + R.fmtDist(Math.hypot(C.alt.c - Math.floor((C.P.x - E0) / FR), C.alt.r - Math.floor((N1 - C.P.y) / FR)) * FR) + ' from this point. <button class="btn ghost" type="button" id="altGo">Use that river instead</button></p>' : '') +
-      '<p class="note">Outlet snapped to the strongest stream within 200 m' + (C.cat.snap.moved > 1 ? ' (moved ' + R.fmtDist(C.cat.snap.moved) + ')' : '') + '. Catchments come from 100 m flow directions derived from the LINZ-contour DEM with Topo50 rivers burnt in; boundaries are approximate, especially on flat plains and for catchments under a few km².</p>';
+      '<p class="note">Outlet snapped to the strongest stream within 200 m' + (C.cat.snap.moved > 1 ? ' (moved ' + R.fmtDist(C.cat.snap.moved) + ')' : '') + '. Catchments come from 100 m flow directions derived from the LINZ-contour DEM with Topo50 rivers burnt in; boundaries are approximate, especially on flat plains and for catchments under a few km².' +
+      (C.useL ? ' The LiDAR outlet is the cell within 150 m of that outlet whose upstream area best matches' + (C.lidar.outlet.moved > 1 ? ' (' + R.fmtDist(C.lidar.outlet.moved) + ' away)' : '') + '; flow is routed with a priority-flood over the LiDAR surface, so culverts under roads are not represented. LiDAR: Toitū Te Whenua LINZ, New Zealand LiDAR 1m DEM and Contour-Interpolated 8m DEM (CC BY 4.0).' : '') +
+      ' Monitoring sites are matched on the 100 m grid.</p>' + lidarHTML(C);
   }
   function landHTML(C) {
-    var lc = C.lc, a = C.cat.n * 0.01, rows = '';
+    var lc = C.lc, a = lc.total, rows = '';
     GROUPS.forEach(function (g, i) {
       if (g[0] === 'none') return;
       var v = EPY.map(function (y, e) { return lc.area[e][i]; });
@@ -526,7 +643,7 @@
       '<li><b>' + fmtKm(planted) + '</b> became plantation forest (new planting, including carbon forestry)</li>' +
       '<li><b>' + fmtKm(regen) + '</b> became native forest or regenerating native scrub (restoration planting or reversion)</li>' +
       '<li><b>' + fmtKm(harvest) + '</b> of plantation forest was harvested; <b>' + fmtKm(cleared) + '</b> of woody cover became pasture, crops or urban land</li>' +
-      (ripA > 0 ? '<li>Along streams (100 m cells with at least 0.5 km² upstream, ' + fmtKm(ripA) + '): woody cover ' + (ripT / ripA * 100).toFixed(1) + '% in 2012 and ' + (ripE / ripA * 100).toFixed(1) + '% in 2023</li>' : '') +
+      (ripA > 0 ? '<li>Along streams (' + lc.ripNote + ', ' + fmtKm(ripA) + '): woody cover ' + (ripT / ripA * 100).toFixed(1) + '% in 2012 and ' + (ripE / ripA * 100).toFixed(1) + '% in 2023</li>' : '') +
       '</ul><details class="trs"><summary>Largest land-cover transitions 2012 → 2023</summary><table class="near"><tbody>' +
       tr.slice(0, 12).map(function (t) { return '<tr><td>' + esc(GROUPS[t[0]][1]) + ' → ' + esc(GROUPS[t[1]][1]) + '</td><td class="n">' + fmtKm(t[2]) + '</td></tr>'; }).join('') + '</tbody></table></details>' +
       '<p class="note">LCDB maps change at a minimum of about 1 ha, so narrow riparian plantings and young trees are often missed until they form a canopy; the satellite series below and finer imagery classification can pick up more.</p>';
@@ -556,11 +673,14 @@
   function wire(C) {
     var sel = $('wqSite'); if (sel) sel.onchange = function () { $('wqTable').innerHTML = siteTable(C.W, +this.value); };
     var nsel = $('nrSite'); if (nsel) nsel.onchange = function () { $('nrOut').innerHTML = nrSite(C.N, +this.value); };
+    var ab = $('altGo'); if (ab) ab.onclick = function () { run(C.P, C.id, { c: C.alt.c, r: C.alt.r }); };
+    var lg = $('lidarGo'); if (lg) lg.onclick = function () { runLidar(C); };
+    var lm = $('lidarMode'); if (lm) lm.onclick = function () { setMode(C, !C.useL); };
     $('ndviGo').onclick = async function () {
       var b = this; b.disabled = true; var o = $('ndviOut');
       o.innerHTML = '<p class="loadline" id="ndviStatus">Starting…</p>';
       try {
-        C.ndvi = await ndviSeries(C.cat, null, function (t) { var e = $('ndviStatus'); if (e) e.textContent = t; });
+        C.ndvi = await ndviSeries(samplePts(C), areaKm(C), function (t) { var e = $('ndviStatus'); if (e) e.textContent = t; });
         o.innerHTML = ndviHTML(C); drawNdviMap(C);
       } catch (e) { o.innerHTML = '<p class="muted">The satellite archive could not be read (' + esc(e.message) + ').</p>'; b.disabled = false; }
     };
@@ -597,14 +717,22 @@
     ndviLayer.addTo(R.map);
     [].forEach.call(document.querySelectorAll('#ndviOut [data-dl]'), function (bt) { bt.onclick = function () { download(C, bt.dataset.dl); }; });
   }
+  function outlineLL(C) {                     // active outline as GeoJSON polygon coordinates [lon, lat]
+    var f = function (x, y) { var ll = R.toLL(x, y); return [+ll[0].toFixed(6), +ll[1].toFixed(6)]; };
+    if (C.useL) return C.lidar.polys.map(function (p) { return p.map(function (ring) { return ring.map(function (q) { return f(q[0], q[1]); }); }); });
+    return C.polys.map(function (p) { return p.map(function (r) { return r.pts.map(function (q) { return f(E0 + q[0] * FR, N1 - q[1] * FR); }); }); });
+  }
   function download(C, kind) {
     var name = 'catchment_' + C.P.lat.toFixed(4) + '_' + C.P.lon.toFixed(4), txt, type = 'text/csv';
     if (kind === 'geojson') {
-      var coords = C.polys.map(function (p) { return p.map(function (r) { var c = r.pts.map(function (q) { var ll = R.toLL(E0 + q[0] * FR, N1 - q[1] * FR); return [+ll[0].toFixed(6), +ll[1].toFixed(6)]; }); return c; }); });
-      var sll = R.toLL(C.cat.snap.x, C.cat.snap.y);
-      txt = JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: { area_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6), method: '100 m D8 flow directions from LINZ-contour DEM with Topo50 rivers burnt in (priority-flood)', created: new Date().toISOString() },
+      var coords = outlineLL(C), T = C.lidar, o = C.useL ? T.outlet : C.cat.snap, sll = R.toLL(o.x, o.y);
+      var props = C.useL ? { area_km2: +T.area.toFixed(3), area_100m_grid_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6),
+        method: 'D8 priority-flood on the LINZ New Zealand LiDAR 1m DEM read at ' + T.r + ' m' + (T.share8 > 0 ? ', with the New Zealand Contour-Interpolated 8m DEM where there is no LiDAR (' + (T.share8 * 100).toFixed(1) + '% of the catchment)' : ''),
+        dem_sheets: T.sheets.join(' '), source: 'Toitū Te Whenua LINZ, CC BY 4.0', created: new Date().toISOString() }
+        : { area_km2: +(C.cat.n * 0.01).toFixed(2), outlet_lon: +sll[0].toFixed(6), outlet_lat: +sll[1].toFixed(6), method: '100 m D8 flow directions from LINZ-contour DEM with Topo50 rivers burnt in (priority-flood)', created: new Date().toISOString() };
+      txt = JSON.stringify({ type: 'FeatureCollection', features: [{ type: 'Feature', properties: props,
         geometry: coords.length === 1 ? { type: 'Polygon', coordinates: coords[0] } : { type: 'MultiPolygon', coordinates: coords } }] });
-      type = 'application/geo+json'; name += '.geojson';
+      type = 'application/geo+json'; name += C.useL ? '_lidar.geojson' : '.geojson';
     } else if (kind === 'lc') {
       txt = 'group,' + EPY.map(function (y) { return 'km2_' + y; }).join(',') + '\n' + GROUPS.map(function (g, i) { return '"' + g[1] + '",' + EPY.map(function (y, e) { return C.lc.area[e][i].toFixed(4); }).join(','); }).join('\n') +
         '\n\nlcdb_class,' + EPY.map(function (y) { return 'km2_' + y; }).join(',') + '\n' + Object.keys(R.LCDB).map(function (k) { return '"' + R.LCDB[k][0] + '",' + EPY.map(function (y, e) { return (C.lc.cls[e][k] || 0).toFixed(4); }).join(','); }).join('\n') + '\n';
@@ -630,7 +758,7 @@
       txt = 'summer,scene_date,cloud_percent,valid_share,median_ndvi,dense_share,scenes\n' + C.ndvi.results.map(function (r) { return r.none ? (r.year - 1) + '/' + r.year + ',,,,,,' : (r.year - 1) + '/' + r.year + ',' + r.date + ',' + r.cloud.toFixed(1) + ',' + r.valid.toFixed(3) + ',' + r.median.toFixed(4) + ',' + r.dense.toFixed(4) + ',"' + r.ids.join(' ') + '"'; }).join('\n') + '\n';
       name += '_ndvi.csv';
     } else if (kind === 'stac') {
-      var b = C.polys[0][0].pts.map(function (q) { return R.toLL(E0 + q[0] * FR, N1 - q[1] * FR); }), lo = b.map(function (p) { return p[0]; }), la = b.map(function (p) { return p[1]; });
+      var b = outlineLL(C)[0][0], lo = b.map(function (p) { return p[0]; }), la = b.map(function (p) { return p[1]; });
       txt = JSON.stringify({ url: STAC, method: 'POST', body: { collections: ['sentinel-2-l2a'], bbox: [Math.min.apply(null, lo), Math.min.apply(null, la), Math.max.apply(null, lo), Math.max.apply(null, la)].map(function (v) { return +v.toFixed(5); }), datetime: '2015-07-01T00:00:00Z/..', query: { 'eo:cloud_cover': { lt: 20 } }, limit: 100 } }, null, 2);
       type = 'application/json'; name += '_sentinel2_stac_query.json';
     }
@@ -673,5 +801,5 @@
     sel.addEventListener('change', function () { if ($('wqOn').checked) drawSites(); });
   }
 
-  window.NZCatch = { render: render, clear: clear, delineate: delineate, landCover: landCover, loadWQ: loadWQ };
+  window.NZCatch = { render: render, clear: clear, delineate: delineate, landCover: landCover, loadWQ: loadWQ, state: function () { return current; } };
 })();

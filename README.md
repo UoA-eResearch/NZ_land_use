@@ -33,6 +33,7 @@ Enter an address or coordinates, or click the map, to get a printable report on 
 The report can also trace the river catchment above any point; clicking a water-quality site on the map does this automatically. For that catchment it shows:
 
 - **Outline and area:** from national 100 m flow directions. If a much larger river runs within 600 m of the point, the report offers to use it instead.
+- **LiDAR outline:** for catchments up to about 300 km², one click re-traces the catchment on the LINZ national 1 m LiDAR DEM, read in the browser at 2, 4, 8 or 16 m depending on size (usually 1 to 6 MB). Where there is no LiDAR yet (parts of Fiordland and Stewart Island) it uses the 8 m contour DEM. Flow is routed with a priority-flood, the outlet is the cell within 150 m of the 100 m outlet whose upstream area matches best, and land cover is then summarised from the 25 m LCDB pixels inside the new outline. Adding `,l` to a link (`#lat,lon,c,l`) runs it automatically.
 - **Land-cover change:** LCDB cover in 1996, 2012, 2018 and 2023, and how much land since 2012 became plantation forest, native forest or regenerating bush, was harvested or was cleared. It also shows woody cover along streams.
 - **Water quality:** state (2016–2020) and trends (2011–2020, 2001–2020) at monitoring sites inside the catchment, or at the nearest site downstream, with rolling 10-year trends.
 - **Long-term record:** for NIWA's 77 National River Water Quality Network sites in or downstream of the catchment, annual medians of the monthly samples since 1989 (nitrogen, phosphorus, E. coli, clarity), with the 2012–2023 land-cover change window marked and trends for 2011–2020 and 2015–2024. When the site is downstream, the report says what share of its catchment this one makes up.
@@ -58,6 +59,7 @@ Data built for the report (`report/data/`, about 50 MB):
 | `data/fetch_wq.sh`, `data/report_wq.py` | MfE / Stats NZ river water-quality state 2016–2020 and trends 1991–2020 for 1,642 monitored sites (needs an MfE Data Service key) |
 | `data/report_nrwqn.py` | Annual medians (1989–2025) and seasonal Mann–Kendall trends for 2011–2020 and 2015–2024 at the 77 NIWA National River Water Quality Network sites, from the ESNZ DataHub workbook. Only these summaries are published, not the monthly results. |
 | `data/report_wq_catch.py` | Catchment and land-cover change (1996–2023) for every site with trends, and for the NIWA network sites |
+| `data/report_lidar.py` | List of the Topo50 sheets in LINZ's national 1 m LiDAR and 8 m contour DEM mosaics, so the report's LiDAR tracing (`report/lidar.js`) only requests files that exist |
 
 ```bash
 LRIS_KEY=... sh data/fetch_lcdb.sh cache/lcdb
@@ -111,6 +113,10 @@ python3 data/report_nrwqn.py cache/NRWQN_8Apr2026.xlsx report/data
 
 ```bash
 python3 data/report_wq_catch.py report/data
+```
+
+```bash
+python3 data/report_lidar.py
 ```
 
 ## What the page shows
@@ -207,6 +213,7 @@ API keys come from free accounts on the [LINZ Data Service](https://data.linz.go
 - River water quality: Ministry for the Environment and Stats NZ, river water quality state (2016–2020) and trends (1991–2020) for monitored sites, data from regional councils and NIWA (Whitehead et al. 2021), CC BY 4.0.
 - National River Water Quality Network (NRWQN): NIWA / Earth Sciences New Zealand, via the [ESNZ DataHub](https://data.niwa.co.nz/), CC BY. Annual medians and trends were derived for this project.
 - Rivers: LINZ NZ River Centrelines and River Polygons (Topo 1:50k), CC BY 4.0.
+- LiDAR catchments: [New Zealand LiDAR 1m DEM](https://registry.opendata.aws/nz-elevation/) and New Zealand Contour-Interpolated 8m DEM (Geographx), Toitū Te Whenua LINZ, CC BY 4.0, read from the public nz-elevation bucket. Tiles are decoded with Esri's [LERC](https://github.com/Esri/lerc) library (Apache 2.0).
 - Sentinel-2 L2A: Copernicus Sentinel data, via the Earth Search STAC catalogue (Element 84) on AWS Open Data.
 - Address search: [OpenStreetMap Nominatim](https://nominatim.org/); map tiles © OpenStreetMap contributors.
 - Historical context: [Te Ara 1840 vegetation map](https://teara.govt.nz/en/map/17881/new-zealand-vegetation-cover-around-1840), Mike Pole, [Estimating a vanished landscape: mapping New Zealand's 1840 forest cover](https://web.archive.org/web/20260713064811/https://www.mikepole.com/2026/06/18/estimating-a-vanished-landscape-mapping-new-zealands-1840-forest-cover/) (archived copy; the original post is no longer online), [MfE LUCAS](https://environment.govt.nz/facts-and-science/science-and-data/new-zealand-land-use-map), [MapsPast](https://mapspast.org.nz/).

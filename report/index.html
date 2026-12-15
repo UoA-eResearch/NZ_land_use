@@ -159,6 +159,8 @@ ul.steps li { margin-bottom: 6px; }
   #catch table.nrtab th:nth-child(2), #catch table.nrtab td:nth-child(2) { display: none; }
 }
 #catch .altbox { background: color-mix(in srgb, var(--obs) 12%, transparent); border-left: 3px solid var(--obs); padding: 8px 10px; border-radius: 0 4px 4px 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+#catch .lidarbox { border: 1px solid var(--rule); border-left: 3px solid #23698a; border-radius: 0 4px 4px 0; padding: 2px 12px; margin: 10px 0 14px; background: var(--panel); }
+#catch .lidarbox p { margin: 8px 0; } #catch .lidarbox .btn { margin-left: 4px; }
 #catch .sw { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 7px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.15); }
 #catch select { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 3px; padding: 3px 6px; max-width: 100%; }
 @media print {
@@ -218,6 +220,7 @@ ul.steps li { margin-bottom: 6px; }
 <script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/proj4js/2.12.1/proj4.js"></script>
 <script src="app.js"></script>
+<script src="lidar.js"></script>
 <script src="catchment.js"></script>
 </body>
 </html>
