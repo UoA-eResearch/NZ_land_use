@@ -5,7 +5,8 @@ Usage: python3 data/report_wq_catch.py report/data
 Needs report/data/flow (data/flow.py), report/data/lcdb + lcdb_hist.json (data/report_lcdb.py) and
 report/data/wq.json (data/report_wq.py). Uses the same rules as report/catchment.js: snap to the
 strongest stream within 200 m, trace all cells that drain to it, sample LCDB at four points per 100 m cell.
-Writes report/data/wq_catch.json: {"cols": [...], "rows": [[...], ...]} with one row per site.
+Writes report/data/wq_catch.json: {"cols": [...], "rows": [[...], ...]} with one row per site, and the same for the
+NIWA NRWQN sites in report/data/nrwqn_catch.json when report/data/nrwqn.json exists (data/report_nrwqn.py).
 """
 import glob, json, os, sys, time, zlib
 import numpy as np
@@ -85,48 +86,84 @@ def stats(SG, A, qc, qr, G, streamA):
     return area, rip, tr, tr18
 
 
-wq = json.load(open(os.path.join(DATA, 'wq.json')))
-have = set()
-for m in wq['t10']:
-    for rec in wq['t10'][m]: have.add(rec[0])
 T = Transformer.from_crs(4326, 2193, always_xy=True)
 mark = np.zeros((H, W), np.int32)
 QC = np.empty(4_000_000, np.int32); QR = np.empty(4_000_000, np.int32)   # largest catchment (Clutha) is ~2.1 M cells
 WOODY = [GI[g] for g in ('native', 'regen', 'exotic', 'exshrub')]
 cols = ['site', 'area_km2', 'moved_m', 'woody1996', 'woody2012', 'woody2018', 'woody2023', 'native2012', 'native2023', 'regen2012', 'regen2023',
         'exotic2012', 'exotic2023', 'pasture2012', 'pasture2023', 'urban2023', 'planted_12_18', 'planted_12_23', 'nativegain_12_18', 'nativegain_12_23',
-        'harvest_12_23', 'cleared_12_23', 'riparian_km2', 'ripwoody2012', 'ripwoody2023']
-rows = []
-for k, si in enumerate(sorted(have)):
-    s = wq['sites'][si]; x, y = T.transform(s[2], s[1])
+        'harvest_12_23', 'cleared_12_23', 'riparian_km2', 'ripwoody2012', 'ripwoody2023', 'outlet_lat', 'outlet_lon']
+stamp = 0
+TL = Transformer.from_crs(2193, 4326, always_xy=True)
+
+
+def snap(x, y, rad, square):
+    """strongest stream cell within rad cells (a square for the 200 m search, as in report/catchment.js, else a circle)"""
     c0, r0 = int((x - E0) // FR), int((N1 - y) // FR)
     best = None
-    for i in range(-2, 3):
-        for j in range(-2, 3):
+    for i in range(-rad, rad + 1):
+        for j in range(-rad, rad + 1):
             c, r = c0 + i, r0 + j
-            if 0 <= c < W and 0 <= r < H and D[r, c]:
+            if 0 <= c < W and 0 <= r < H and D[r, c] and (square or np.hypot(i, j) <= rad + 0.01):
                 sc = A[r, c] - np.hypot(i, j) * 0.5
                 if best is None or sc > best[0]: best = (sc, c, r)
-    if best is None:
-        continue
-    _, c, r = best
-    qc, qr = upstream(D, c, r, mark, k + 1, QC, QR)
-    qc, qr = qc.copy(), qr.copy()
-    area, rip, tr, tr18 = stats(SG, A, qc, qr, G, 68)
-    tot = len(qc) * 0.01
-    pct = lambda e, gs: round(100 * sum(area[e, g] for g in gs) / tot, 2)
-    flow = lambda M, fr, to: round(sum(M[GI[a], GI[b]] for a in fr for b in to), 3)
-    srcP = ['pasture', 'crop', 'natgrass', 'exshrub', 'regen', 'harv']; srcN = ['pasture', 'crop', 'natgrass', 'exshrub', 'exotic', 'harv', 'urban']
-    ripA = rip[1].sum()
-    mx, my = E0 + (c + 0.5) * FR, N1 - (r + 0.5) * FR
-    rows.append([si, round(tot, 2), round(float(np.hypot(mx - x, my - y))), pct(0, WOODY), pct(1, WOODY), pct(2, WOODY), pct(3, WOODY),
-                 pct(1, [GI['native']]), pct(3, [GI['native']]), pct(1, [GI['regen']]), pct(3, [GI['regen']]), pct(1, [GI['exotic']]), pct(3, [GI['exotic']]),
-                 pct(1, [GI['pasture']]), pct(3, [GI['pasture']]), pct(3, [GI['urban']]),
-                 flow(tr18, srcP, ['exotic']), flow(tr, srcP, ['exotic']), flow(tr18, srcN, ['native', 'regen']), flow(tr, srcN, ['native', 'regen']),
-                 flow(tr, ['exotic'], ['harv']), flow(tr, ['native', 'regen', 'exotic', 'exshrub', 'harv'], ['pasture', 'crop', 'urban']),
-                 round(float(ripA), 3), round(100 * sum(rip[1, g] for g in WOODY) / ripA, 2) if ripA else None, round(100 * sum(rip[3, g] for g in WOODY) / ripA, 2) if ripA else None])
-    if k % 100 == 0:
-        log(k, 'sites')
-json.dump({'cols': cols, 'rows': rows, 'note': 'Catchments from 100 m flow directions (data/flow.py); land cover LCDB v6.0 sampled at 4 points per cell; areas km2, shares percent'},
-          open(os.path.join(DATA, 'wq_catch.json'), 'w'), separators=(',', ':'))
+    return best
+
+
+def catch_rows(points, rad=2, square=True, check=None):
+    """points: [(key, lat, lon)] -> one row per point (see cols). check(key, km2, rad) may ask for a wider search."""
+    global stamp
+    rows = []
+    for k, (key, lat, lon) in enumerate(points):
+        x, y = T.transform(lon, lat)
+        best = snap(x, y, rad, square)
+        while best is not None and check and check(key, 0.01 * 2 ** (A[best[2], best[1]] / 12), rad):
+            rad += 2; best = snap(x, y, rad, False)
+        if best is None:
+            continue
+        _, c, r = best
+        stamp += 1
+        qc, qr = upstream(D, c, r, mark, stamp, QC, QR)
+        qc, qr = qc.copy(), qr.copy()
+        area, rip, tr, tr18 = stats(SG, A, qc, qr, G, 68)
+        tot = len(qc) * 0.01
+        pct = lambda e, gs: round(100 * sum(area[e, g] for g in gs) / tot, 2)
+        flow = lambda M, fr, to: round(sum(M[GI[a], GI[b]] for a in fr for b in to), 3)
+        srcP = ['pasture', 'crop', 'natgrass', 'exshrub', 'regen', 'harv']; srcN = ['pasture', 'crop', 'natgrass', 'exshrub', 'exotic', 'harv', 'urban']
+        ripA = rip[1].sum()
+        mx, my = E0 + (c + 0.5) * FR, N1 - (r + 0.5) * FR
+        olon, olat = TL.transform(mx, my)
+        rows.append([key, round(tot, 2), round(float(np.hypot(mx - x, my - y))), pct(0, WOODY), pct(1, WOODY), pct(2, WOODY), pct(3, WOODY),
+                     pct(1, [GI['native']]), pct(3, [GI['native']]), pct(1, [GI['regen']]), pct(3, [GI['regen']]), pct(1, [GI['exotic']]), pct(3, [GI['exotic']]),
+                     pct(1, [GI['pasture']]), pct(3, [GI['pasture']]), pct(3, [GI['urban']]),
+                     flow(tr18, srcP, ['exotic']), flow(tr, srcP, ['exotic']), flow(tr18, srcN, ['native', 'regen']), flow(tr, srcN, ['native', 'regen']),
+                     flow(tr, ['exotic'], ['harv']), flow(tr, ['native', 'regen', 'exotic', 'exshrub', 'harv'], ['pasture', 'crop', 'urban']),
+                     round(float(ripA), 3), round(100 * sum(rip[1, g] for g in WOODY) / ripA, 2) if ripA else None, round(100 * sum(rip[3, g] for g in WOODY) / ripA, 2) if ripA else None,
+                     round(olat, 6), round(olon, 6)])
+        if k % 100 == 0:
+            log(k, 'sites')
+    return rows
+
+
+NOTE = 'Catchments from 100 m flow directions (data/flow.py); land cover LCDB v6.0 sampled at 4 points per cell; areas km2, shares percent'
+wq = json.load(open(os.path.join(DATA, 'wq.json')))
+have = set()
+for m in wq['t10']:
+    for rec in wq['t10'][m]: have.add(rec[0])
+rows = catch_rows([(si, wq['sites'][si][1], wq['sites'][si][2]) for si in sorted(have)])
+json.dump({'cols': cols, 'rows': rows, 'note': NOTE}, open(os.path.join(DATA, 'wq_catch.json'), 'w'), separators=(',', ':'))
 log(len(rows), 'site catchments;', os.path.getsize(os.path.join(DATA, 'wq_catch.json')) // 1000, 'kB')
+
+# NIWA National River Water Quality Network sites (data/report_nrwqn.py). They sit on larger rivers, so search 300 m;
+# where the median discharge at sampling implies more than 300 L/s per km2 (an implausible yield), search further.
+fn = os.path.join(DATA, 'nrwqn.json')
+if os.path.exists(fn):
+    nr = json.load(open(fn))
+    qmed = {int(k): float(np.median([a[1] for a in v])) for k, v in nr['annual'].get('FLOW', {}).items()}
+    def check(si, km2, rad):
+        if rad < 7 and qmed.get(si, 0) * 1000 / km2 > 300:
+            log(nr['sites'][si][0], nr['sites'][si][1], f'{km2:.1f} km2 for {qmed[si]:.1f} m3/s: searching {(rad + 2) * FR} m'); return True
+        return False
+    rows = catch_rows([(si, s[3], s[4]) for si, s in enumerate(nr['sites'])], rad=3, square=False, check=check)
+    json.dump({'cols': cols, 'rows': rows, 'note': NOTE}, open(os.path.join(DATA, 'nrwqn_catch.json'), 'w'), separators=(',', ':'))
+    log(len(rows), 'NRWQN site catchments')

@@ -66,6 +66,21 @@
     });
   }
 
+  function loadNR() {                         // NIWA National River Water Quality Network: annual medians and trends (data/report_nrwqn.py)
+    return R.once('nrwqn', function () {
+      return Promise.all([R.getJSON('data/nrwqn.json'), R.getJSON('data/nrwqn_catch.json').catch(function () { return null; })]).then(function (r) {
+        var N = r[0], C = r[1];
+        N.area = {}; N.outlet = {};            // outlet: the stream cell each site was snapped to (data/report_wq_catch.py)
+        if (C) { var ia = C.cols.indexOf('area_km2'), io = C.cols.indexOf('outlet_lat'); C.rows.forEach(function (row) { N.area[row[0]] = row[ia]; N.outlet[row[0]] = [row[io], row[io + 1]]; }); }
+        N.ll = N.sites.map(function (s, i) { return N.outlet[i] || [s[3], s[4]]; });
+        N.xy = N.ll.map(function (p) { return R.toNZTM(p[1], p[0]); });
+        N.cell = {};
+        N.xy.forEach(function (p, i) { var k = Math.floor((p[0] - E0) / FR) + ',' + Math.floor((N1 - p[1]) / FR); (N.cell[k] = N.cell[k] || []).push(i); });
+        return N;
+      });
+    });
+  }
+
   // ---------- delineation ----------
   // strongest flow within rad cells of a point (accumulation code minus a small distance penalty)
   async function snap(x, y, rad) {
@@ -74,7 +89,7 @@
     await ensureFlow(Object.keys(keys));
     var best = null;
     for (var i = -rad; i <= rad; i++) for (var j = -rad; j <= rad; j++) {
-      if (Math.hypot(i, j) > rad + 0.01) continue;
+      if (rad > 2 && Math.hypot(i, j) > rad + 0.01) continue;   // 200 m search is a square, as in data/report_wq_catch.py
       var f = fcell(c0 + i, r0 + j); if (!f || !f[0]) continue;
       var sc = f[1] - Math.hypot(i, j) * 0.5;
       if (!best || sc > best.s) best = { c: c0 + i, r: r0 + j, a: f[1], s: sc };
@@ -246,6 +261,86 @@
     return '<h3>Rolling 10-year trends (bar up = improving, by end year)</h3>' + svg + '</svg>';
   }
 
+  // ---------- NIWA long-term network (NRWQN) ----------
+  var NR_CHARTS = ['NNN', 'TN', 'DRP', 'TP', 'ECOLI', 'CLAR'], NR_TABLE = ['NNN', 'TN', 'NH4N', 'DRP', 'TP', 'ECOLI', 'CLAR'];
+  var NR_WIN = ['2011-2020', '2015-2024'];
+  function nrSitesIn(N, cat) {                // sites whose outlet cell (on the 100 m flow network) is in the catchment
+    var out = [];
+    N.xy.forEach(function (p, i) {
+      var c = Math.floor((p[0] - E0) / FR), r = Math.floor((N1 - p[1]) / FR), hit = false;
+      for (var a = -1; a <= 1 && !hit; a++) for (var b = -1; b <= 1 && !hit; b++) if (cat.inM(c + a, r + b)) hit = true;
+      if (hit) out.push({ i: i, d: Math.hypot(p[0] - cat.snap.x, p[1] - cat.snap.y) });
+    });
+    return out.sort(function (p, q) { return p.d - q.d; });
+  }
+  async function nrDownstream(N, cat) {       // follow the flow path for up to ~400 km
+    var c = cat.snap.c, r = cat.snap.r, dist = 0;
+    for (var k = 0; k < 3000; k++) {
+      var f = fcell(c, r);
+      if (f === null) { await ensureFlow([Math.floor(c / TS) + '_' + Math.floor(r / TS)]); f = fcell(c, r); }
+      if (!f || !f[0]) return null;
+      c += DX[f[0]]; r += DY[f[0]]; dist += (DX[f[0]] && DY[f[0]] ? Math.SQRT2 : 1) * FR;
+      for (var a = -1; a <= 1; a++) for (var b = -1; b <= 1; b++) { var l = N.cell[(c + a) + ',' + (r + b)]; if (l) return { i: l[0], d: dist }; }
+    }
+    return null;
+  }
+  function nrUnit(N, m) { return N.meas[m][1].replace('g/m3', 'g/m³').replace('MPN/100ml', 'per 100 mL'); }
+  function nrTrend(N, w, m, i) { var t = N.trends[w] && N.trends[w][m] && N.trends[w][m][i]; return t ? [i, t[0], t[1], t[2]] : null; }
+  function niceMax(v) { if (!(v > 0)) return 1; var p = Math.pow(10, Math.floor(Math.log10(v))), m = v / p; var k = [1, 2, 3, 4, 5, 6, 8, 10].filter(function (k) { return m <= k + 1e-9; })[0]; return k * p; }
+  function nrChart(N, m, i) {
+    var ann = N.annual[m] && N.annual[m][i]; if (!ann || ann.length < 3) return '';
+    var w = 300, h = 140, x0 = 46, x1 = 292, yT = 24, yB = 112, xa = 1989, xb = 2025;
+    var top = niceMax(Math.max.apply(null, ann.map(function (a) { return a[1]; })) * 1.05);
+    var sx = function (y) { return x0 + (y - xa) / (xb - xa) * (x1 - x0); }, sy = function (v) { return yB - Math.max(0, Math.min(top, v)) / top * (yB - yT); };
+    var unit = nrUnit(N, m);
+    var s = '<svg class="nr" viewBox="0 0 ' + w + ' ' + h + '" role="img" aria-label="' + esc(MEAS_SHORT[m]) + ', annual medians">';
+    s += '<text class="tt" x="0" y="12">' + esc(MEAS_SHORT[m]) + ' (' + esc(unit) + ')</text>';
+    s += '<rect class="band" x="' + sx(2012) + '" y="' + yT + '" width="' + (sx(2023) - sx(2012)) + '" height="' + (yB - yT) + '"><title>2012–2023: land-cover change from LCDB</title></rect>';
+    [0, top / 2, top].forEach(function (v) { s += '<line class="grid" x1="' + x0 + '" x2="' + x1 + '" y1="' + sy(v) + '" y2="' + sy(v) + '"/><text x="' + (x0 - 5) + '" y="' + (sy(v) + 3) + '" text-anchor="end">' + (v ? fmtNum(v) : '0') + '</text>'; });
+    [1990, 2000, 2010, 2020].forEach(function (y) { s += '<text x="' + sx(y) + '" y="' + (yB + 15) + '" text-anchor="middle">' + y + '</text>'; });
+    var d = '', prev = null;
+    ann.forEach(function (a) { if (a[2] < 6) { prev = null; return; } d += (prev !== null && a[0] === prev + 1 ? 'L' : 'M') + sx(a[0]).toFixed(1) + ',' + sy(a[1]).toFixed(1); prev = a[0]; });
+    s += '<path class="nrl" d="' + d + '"/>';
+    ann.forEach(function (a) { s += '<circle class="nrp' + (a[2] < 6 ? ' part' : '') + '" cx="' + sx(a[0]).toFixed(1) + '" cy="' + sy(a[1]).toFixed(1) + '" r="2.8"><title>' + a[0] + ': median ' + fmtNum(a[1]) + ' ' + esc(unit) + ' from ' + a[2] + ' sample' + (a[2] === 1 ? '' : 's') + '</title></circle>'; });
+    var t = nrTrend(N, '2015-2024', m, i);
+    if (t && t[3] > 0) {
+      var sl = t[2] / 100 * t[3], ya = t[3] + sl * (2015 - 2019.5), yb2 = t[3] + sl * (2024 - 2019.5);
+      s += '<path class="nrt" stroke="' + SCORE_COL[t[1]] + '" d="M' + sx(2015) + ',' + sy(ya) + 'L' + sx(2024) + ',' + sy(yb2) + '"><title>2015–2024: ' + SCORE_TXT[t[1]] + ', ' + (t[2] > 0 ? '+' : '') + t[2] + '% per year</title></path>';
+    }
+    return s + '</svg>';
+  }
+  function nrSite(N, i) {
+    var s = N.sites[i], rows = [];
+    NR_TABLE.forEach(function (m) {
+      var a = nrTrend(N, NR_WIN[0], m, i), b = nrTrend(N, NR_WIN[1], m, i), med = b || a;
+      if (!a && !b) return;
+      rows.push('<tr><td>' + esc(MEAS_SHORT[m]) + '</td>' + scoreCell(a) + scoreCell(b) + '<td class="n">' + (med ? fmtNum(med[3]) + ' ' + esc(nrUnit(N, m)) : '–') + '</td></tr>');
+    });
+    var charts = NR_CHARTS.map(function (m) { return nrChart(N, m, i); }).join('');
+    return '<p><b>' + esc(s[1]) + '</b> (NIWA site ' + esc(s[0]) + '), sampled monthly ' + s[5] + '–' + s[6] + ', ' + s[7].toLocaleString('en-NZ') + ' visits.</p>' +
+      (rows.length ? '<div class="tblwrap"><table class="near nrtab"><thead><tr><th>Measure</th><th class="n">2011–2020</th><th class="n">2015–2024</th><th class="n">Median (latest period)</th></tr></thead><tbody>' + rows.join('') + '</tbody></table></div>'
+        : '<p class="muted">Sampling at this site ended too early for trends over 2011–2020 or 2015–2024.</p>') +
+      '<div class="nrgrid">' + charts + '</div>' +
+      '<p class="note">Annual medians of the monthly samples (hollow: years with fewer than 6 samples). Shaded: 2012 to 2023, the land-cover change measured above. Coloured segment: the 2015–2024 trend (seasonal Sen slope), coloured by confidence as in the table.</p>';
+  }
+  function nrHTML(C) {
+    var N = C.N, h = '<h3>Long-term record since 1989 (NIWA National River Water Quality Network)</h3>';
+    if (!N) return '';
+    var note = '<p class="note">National River Water Quality Network, NIWA / Earth Sciences New Zealand, via the ESNZ DataHub (CC BY). Values below detection limits count as half the limit. Annual medians and trends (seasonal Mann–Kendall with Sen slopes, at least 8 years and 60% of months sampled) were derived for this site; the monthly data are available from the DataHub.</p>';
+    if (C.nrIn.length) {
+      h += '<p>' + (C.nrIn.length === 1 ? 'One' : C.nrIn.length) + ' of the 77 sites NIWA has sampled every month since 1989 ' + (C.nrIn.length === 1 ? 'lies' : 'lie') + ' in this catchment. The long record shows conditions before, during and after the land-cover change measured above.</p>';
+      if (C.nrIn.length > 1) h += '<p><label>Site <select id="nrSite">' + C.nrIn.map(function (s, k) { return '<option value="' + s.i + '"' + (k ? '' : ' selected') + '>' + esc(N.sites[s.i][1]) + (s.d < 400 ? ' (at the outlet)' : ' (' + R.fmtDist(s.d) + ' from the outlet)') + '</option>'; }).join('') + '</select></label></p>';
+      return h + '<div id="nrOut">' + nrSite(N, C.nrIn[0].i) + '</div>' + note;
+    }
+    if (C.nrDown) {
+      var A = N.area[C.nrDown.i], a = C.cat.n * 0.01, share = A ? a / A * 100 : null;
+      h += '<p>No NIWA long-term site lies in this catchment. The nearest one downstream is ' + esc(N.sites[C.nrDown.i][1]) + ', about ' + R.fmtDist(C.nrDown.d) + ' down the river' +
+        (share != null ? '; this catchment is ' + (share >= 10 ? Math.round(share) : share >= 1 ? share.toFixed(1) : '<1') + '% of the ' + fmtKm(A) + ' that drains to it, so its record ' + (share >= 50 ? 'mostly reflects this catchment' : 'mixes in a lot of other land') : '') + '.</p>';
+      return h + '<div id="nrOut">' + nrSite(N, C.nrDown.i) + '</div>' + note;
+    }
+    return h + '<p class="muted">None of the 77 NIWA long-term sites lies in or downstream of this catchment.</p>';
+  }
+
   // ---------- Sentinel-2 NDVI (Earth Search STAC + COGs read in the browser) ----------
   var STAC = 'https://earth-search.aws.element84.com/v1/search';
   var tiffs = new Map();
@@ -387,10 +482,13 @@
     if (R.runId() !== id) return;
     var W = null; try { W = await loadWQ(); } catch (e) { W = null; }
     var inside = W ? sitesIn(W, cat).filter(function (s) { return W.by[s.i]; }) : [], down = W && !inside.length ? await downstreamSite(W, cat) : null;
+    var N = null; try { N = await loadNR(); } catch (e) { N = null; }
+    var nrIn = N ? nrSitesIn(N, cat) : [], nrDown = N && !nrIn.length ? await nrDownstream(N, cat) : null;
     var alt = force ? null : await snap(P.x, P.y, 6);   // a much larger river within 600 m?
     if (alt && (alt.c === cat.snap.c && alt.r === cat.snap.r || areaOf(alt.a) < 3 * cat.snap.area)) alt = null;
-    current = { P: P, cat: cat, polys: polys, lc: lc, W: W, inside: inside, down: down, ndvi: null, alt: alt };
-    out.innerHTML = summaryHTML(current) + landHTML(current) + wqHTML(current) + ndviShell() + exportHTML();
+    if (R.runId() !== id) return;
+    current = { P: P, cat: cat, polys: polys, lc: lc, W: W, inside: inside, down: down, N: N, nrIn: nrIn, nrDown: nrDown, ndvi: null, alt: alt };
+    out.innerHTML = summaryHTML(current) + landHTML(current) + wqHTML(current) + nrHTML(current) + ndviShell() + exportHTML(current);
     wire(current);
     var ab = $('altGo'); if (ab) ab.onclick = function () { run(P, id, { c: alt.c, r: alt.r }); };
     go.disabled = false;
@@ -450,12 +548,14 @@
     return '<h3>Satellite vegetation index (Sentinel-2)</h3><p>Summer NDVI from one clear Sentinel-2 scene per summer since 2018/19, sampled across the catchment directly from the Earth Search archive. It downloads about 5 to 60 MB depending on catchment size.</p>' +
       '<p><button class="btn ghost" type="button" id="ndviGo">Compute the summer NDVI series</button></p><div id="ndviOut"></div>';
   }
-  function exportHTML() {
+  function exportHTML(C) {
     return '<h3>Download for analysis</h3><p class="dl"><button class="btn ghost" type="button" data-dl="geojson">Catchment outline (GeoJSON)</button> <button class="btn ghost" type="button" data-dl="lc">Land cover by year (CSV)</button> ' +
-      '<button class="btn ghost" type="button" data-dl="tr">Transitions 2012→2023 (CSV)</button> <button class="btn ghost" type="button" data-dl="wq">Water-quality trends (CSV)</button> <button class="btn ghost" type="button" data-dl="stac">Sentinel-2 search (JSON)</button></p>';
+      '<button class="btn ghost" type="button" data-dl="tr">Transitions 2012→2023 (CSV)</button> <button class="btn ghost" type="button" data-dl="wq">Water-quality trends (CSV)</button> ' +
+      (C.nrIn.length || C.nrDown ? '<button class="btn ghost" type="button" data-dl="nr">NIWA annual medians since 1989 (CSV)</button> ' : '') + '<button class="btn ghost" type="button" data-dl="stac">Sentinel-2 search (JSON)</button></p>';
   }
   function wire(C) {
     var sel = $('wqSite'); if (sel) sel.onchange = function () { $('wqTable').innerHTML = siteTable(C.W, +this.value); };
+    var nsel = $('nrSite'); if (nsel) nsel.onchange = function () { $('nrOut').innerHTML = nrSite(C.N, +this.value); };
     $('ndviGo').onclick = async function () {
       var b = this; b.disabled = true; var o = $('ndviOut');
       o.innerHTML = '<p class="loadline" id="ndviStatus">Starting…</p>';
@@ -518,6 +618,14 @@
       var list = C.inside.length ? C.inside.map(function (s) { return s.i; }) : C.down ? [C.down.i] : [];
       list.forEach(function (i) { var o = C.W.by[i] || {}, s = C.W.sites[i]; [['t10', '2011-2020'], ['t20', '2001-2020'], ['t30', '1991-2020']].forEach(function (p) { if (!o[p[0]]) return; Object.keys(o[p[0]]).forEach(function (m) { var r = o[p[0]][m]; txt += s[0] + ',' + s[1] + ',' + s[2] + ',' + m + ',' + p[1] + ',"' + SCORE_TXT[r[1]] + '",' + (r[2] == null ? '' : r[2]) + ',' + (r[3] == null ? '' : r[3]) + '\n'; }); }); });
       name += '_water_quality.csv';
+    } else if (kind === 'nr') {
+      var N = C.N, ids = C.nrIn.length ? C.nrIn.map(function (s) { return s.i; }) : [C.nrDown.i];
+      txt = '# National River Water Quality Network, NIWA / Earth Sciences New Zealand, via the ESNZ DataHub (CC BY). Annual medians of monthly samples; values below detection limits count as half the limit.\n' +
+        'site,name,lat,lon,measure,units,year,median,samples\n';
+      ids.forEach(function (i) { var s = N.sites[i]; Object.keys(N.meas).forEach(function (m) { ((N.annual[m] || {})[i] || []).forEach(function (a) { txt += s[0] + ',"' + s[1] + '",' + s[3] + ',' + s[4] + ',' + m + ',' + N.meas[m][1] + ',' + a[0] + ',' + a[1] + ',' + a[2] + '\n'; }); }); });
+      txt += '\nsite,measure,period,trend,percent_per_year,median,months\n';
+      ids.forEach(function (i) { var s = N.sites[i]; NR_WIN.forEach(function (w) { Object.keys(N.trends[w] || {}).forEach(function (m) { var t = N.trends[w][m][i]; if (t) txt += s[0] + ',' + m + ',' + w + ',"' + SCORE_TXT[t[0]] + '",' + t[1] + ',' + t[2] + ',' + t[3] + '\n'; }); }); });
+      name += '_niwa_nrwqn_annual.csv';
     } else if (kind === 'ndvi') {
       txt = 'summer,scene_date,cloud_percent,valid_share,median_ndvi,dense_share,scenes\n' + C.ndvi.results.map(function (r) { return r.none ? (r.year - 1) + '/' + r.year + ',,,,,,' : (r.year - 1) + '/' + r.year + ',' + r.date + ',' + r.cloud.toFixed(1) + ',' + r.valid.toFixed(3) + ',' + r.median.toFixed(4) + ',' + r.dense.toFixed(4) + ',"' + r.ids.join(' ') + '"'; }).join('\n') + '\n';
       name += '_ndvi.csv';
@@ -536,9 +644,12 @@
     var sel = document.createElement('select'); sel.id = 'wqMeas'; sel.setAttribute('aria-label', 'Water-quality measure');
     sel.innerHTML = MEAS_ORDER.map(function (m) { return '<option value="' + m + '"' + (m === 'NNN' ? ' selected' : '') + '>' + MEAS_SHORT[m] + ' trend 2011–20</option>'; }).join('');
     tools.appendChild(lab); tools.appendChild(sel);
+    var drawTok = 0;
     var drawSites = function () {
+      var tok = ++drawTok;
       wqLayer.clearLayers();
       loadWQ().then(function (W) {
+        if (tok !== drawTok) return;
         var m = sel.value, ren = L.canvas({ padding: 0.3 });
         (W.t10[m] || []).forEach(function (r) {
           var s = W.sites[r[0]];
@@ -546,8 +657,17 @@
             .bindTooltip(esc(s[0]) + ': ' + MEAS_SHORT[m] + ' ' + SCORE_TXT[r[1]].toLowerCase() + (r[2] != null ? ' (' + (r[2] > 0 ? '+' : '') + r[2] + '%/yr)' : '') + '. Click to analyse its catchment.')
             .on('click', function () { R.choose(s[1], s[2], 'Monitoring site ' + s[0], true, { catchment: true }); }));
         });
-        if ($('wqOn').checked) wqLayer.addTo(R.map);
-      });
+        return loadNR().catch(function () { return null; });
+      }).then(function (N) {                  // NIWA long-term sites on top: larger, dark ring, coloured by the 2015-2024 trend
+        if (!N || tok !== drawTok) return;
+        var m = sel.value, ren = L.canvas({ padding: 0.3 });
+        N.sites.forEach(function (s, i) {
+          var t = nrTrend(N, '2015-2024', m, i), ll = N.ll[i];
+          wqLayer.addLayer(L.circleMarker([s[3], s[4]], { renderer: ren, radius: 7.5, color: '#1b2420', weight: 2.5, fillColor: t ? SCORE_COL[t[1]] : '#ffffff', fillOpacity: 0.95 })
+            .bindTooltip('NIWA long-term site ' + esc(s[0]) + ', ' + esc(s[1]) + ' (monthly ' + s[5] + '–' + s[6] + '): ' + (t ? MEAS_SHORT[m] + ' 2015–2024 ' + SCORE_TXT[t[1]].toLowerCase() + ' (' + (t[2] > 0 ? '+' : '') + t[2] + '%/yr)' : 'no 2015–2024 trend for ' + (MEAS_SHORT[m] || m)) + '. Click to analyse its catchment.')
+            .on('click', function () { R.choose(ll[0], ll[1], 'NIWA site ' + s[0] + ' ' + s[1], true, { catchment: true }); }));
+        });
+      }).then(function () { if ($('wqOn').checked) wqLayer.addTo(R.map); });
     };
     $('wqOn').addEventListener('change', function () { if (this.checked) { drawSites(); if (R.map.getZoom() > 9) R.map.setZoom(8); } else R.map.removeLayer(wqLayer); });
     sel.addEventListener('change', function () { if ($('wqOn').checked) drawSites(); });

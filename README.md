@@ -35,12 +35,13 @@ The report can also trace the river catchment above any point; clicking a water-
 - **Outline and area:** from national 100 m flow directions. If a much larger river runs within 600 m of the point, the report offers to use it instead.
 - **Land-cover change:** LCDB cover in 1996, 2012, 2018 and 2023, and how much land since 2012 became plantation forest, native forest or regenerating bush, was harvested or was cleared. It also shows woody cover along streams.
 - **Water quality:** state (2016–2020) and trends (2011–2020, 2001–2020) at monitoring sites inside the catchment, or at the nearest site downstream, with rolling 10-year trends.
+- **Long-term record:** for NIWA's 77 National River Water Quality Network sites in or downstream of the catchment, annual medians of the monthly samples since 1989 (nitrogen, phosphorus, E. coli, clarity), with the 2012–2023 land-cover change window marked and trends for 2011–2020 and 2015–2024. When the site is downstream, the report says what share of its catchment this one makes up.
 - **Satellite vegetation index:** an optional Sentinel-2 summer NDVI series from 2018/19 to 2025/26, sampled across the catchment directly from the Earth Search archive. Clouds and shadows are masked with the scene classification layer, and a map shows where vegetation got greener or less green.
-- **Downloads for analysis:** the catchment outline (GeoJSON), land cover and transitions (CSV), water-quality trends (CSV), NDVI (CSV) and a ready Sentinel-2 STAC query for image classification work.
+- **Downloads for analysis:** the catchment outline (GeoJSON), land cover and transitions (CSV), water-quality trends (CSV), NIWA annual medians and trends (CSV), NDVI (CSV) and a ready Sentinel-2 STAC query for image classification work.
 
 **Restoration and water quality, nationally:** https://uoa-eresearch.github.io/NZ_land_use/report/restoration.html
 
-This page compares, for all 1,164 monitoring sites with trends, the change in their catchments' woody, plantation, native or streamside cover with their 2011–2020 water-quality trends. It offers a scatter plot, Spearman correlation, groups of catchments that gained or lost cover, a map, the largest gains and a CSV of everything. These are associations, not effects of restoration; the page lists the main confounders and caveats.
+This page compares, for all 1,164 monitoring sites with trends, the change in their catchments' woody, plantation, native or streamside cover with their 2011–2020 water-quality trends. It can switch to NIWA's 77 long-term sites with 2015–2024 trends, which line up with the 2012–2023 land-cover change. It offers a scatter plot, Spearman correlation, groups of catchments that gained or lost cover, a map, the largest gains and a CSV of everything. These are associations, not effects of restoration; the page lists the main confounders and caveats.
 
 Privacy: everything runs in the browser on static files. The only outside requests are OpenStreetMap map tiles and, for address search, OpenStreetMap Nominatim. Nothing is stored.
 
@@ -55,7 +56,8 @@ Data built for the report (`report/data/`, about 50 MB):
 | `data/report_model.js` | Decade snapshots (1840–1995) and clearance year from the default model run |
 | `data/fetch_rivers.sh`, `data/flow.py` | LINZ Topo50 rivers burnt into the 100 m DEM, then a priority-flood (Barnes et al. 2014) giving D8 flow direction and accumulation tiles (564 tiles, 20 MB) |
 | `data/fetch_wq.sh`, `data/report_wq.py` | MfE / Stats NZ river water-quality state 2016–2020 and trends 1991–2020 for 1,642 monitored sites (needs an MfE Data Service key) |
-| `data/report_wq_catch.py` | Catchment and land-cover change (1996–2023) for every site with trends |
+| `data/report_nrwqn.py` | Annual medians (1989–2025) and seasonal Mann–Kendall trends for 2011–2020 and 2015–2024 at the 77 NIWA National River Water Quality Network sites, from the ESNZ DataHub workbook. Only these summaries are published, not the monthly results. |
+| `data/report_wq_catch.py` | Catchment and land-cover change (1996–2023) for every site with trends, and for the NIWA network sites |
 
 ```bash
 LRIS_KEY=... sh data/fetch_lcdb.sh cache/lcdb
@@ -83,6 +85,32 @@ LINZ_KEY=... python3 data/report_features.py report/data/features.json
 
 ```bash
 node data/report_model.js grid.json report/data/model.bin
+```
+
+Catchments and water quality (the MfE tables need an MfE Data Service key; the NIWA workbook is a free order from the ESNZ DataHub):
+
+```bash
+LINZ_KEY=... sh data/fetch_rivers.sh cache/rivers
+```
+
+```bash
+python3 data/flow.py cache/hgt cache/rivers report/data
+```
+
+```bash
+MFE_KEY=... sh data/fetch_wq.sh cache/mfe
+```
+
+```bash
+python3 data/report_wq.py cache/mfe report/data
+```
+
+```bash
+python3 data/report_nrwqn.py cache/NRWQN_8Apr2026.xlsx report/data
+```
+
+```bash
+python3 data/report_wq_catch.py report/data
 ```
 
 ## What the page shows
@@ -177,6 +205,7 @@ API keys come from free accounts on the [LINZ Data Service](https://data.linz.go
 - Landfills, quarries and mines: LINZ Topo50 layers 50294, 50314, 50301 and 50300, CC BY 4.0.
 - Hazardous Activities and Industries List (HAIL), Ministry for the Environment, October 2011.
 - River water quality: Ministry for the Environment and Stats NZ, river water quality state (2016–2020) and trends (1991–2020) for monitored sites, data from regional councils and NIWA (Whitehead et al. 2021), CC BY 4.0.
+- National River Water Quality Network (NRWQN): NIWA / Earth Sciences New Zealand, via the [ESNZ DataHub](https://data.niwa.co.nz/), CC BY. Annual medians and trends were derived for this project.
 - Rivers: LINZ NZ River Centrelines and River Polygons (Topo 1:50k), CC BY 4.0.
 - Sentinel-2 L2A: Copernicus Sentinel data, via the Earth Search STAC catalogue (Element 84) on AWS Open Data.
 - Address search: [OpenStreetMap Nominatim](https://nominatim.org/); map tiles © OpenStreetMap contributors.
